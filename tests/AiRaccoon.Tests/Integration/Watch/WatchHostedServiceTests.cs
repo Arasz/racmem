@@ -6,7 +6,9 @@ using AiRaccoon.Core.Watch;
 using AiRaccoon.Infrastructure.Watch;
 using AiRaccoon.Observability;
 using AiRaccoon.Tests.Unit.Observability;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging.Testing;
 using AiRaccoon.Tests.Unit.Watch;
 using Shouldly;
 using Xunit;
@@ -35,7 +37,8 @@ public sealed class WatchHostedServiceTests
     public void PollInterval_IsTenSeconds() => WatchHostedService.PollInterval.ShouldBe(TimeSpan.FromSeconds(10));
 
     private static (WatchTestStack Stack, WatchEventSource Source, WatchCatchUp CatchUp, WatchHostedService Hosted)
-        NewStack(IOperationTelemetry? telemetry = null)
+        NewStack(IOperationTelemetry? telemetry = null,
+            ILogger<WatchHostedService>? logger = null)
     {
         var stack = new WatchTestStack();
         var source = new WatchEventSource(stack.Pipeline.Enqueue, _ => { },
@@ -43,7 +46,7 @@ public sealed class WatchHostedServiceTests
         var catchUp = new WatchCatchUp(stack.Pipeline, stack.Store, stack.ScanGuard, stack.ScanLease, stack.Time,
             NullLogger<WatchCatchUp>.Instance, stack.IgnoreRules, new IndexableFileWalk());
         var hosted = new WatchHostedService(stack.Memory, stack.Store, stack.Pipeline, source, catchUp, stack.Time,
-            telemetry ?? TestTelemetry.None, NullLogger<WatchHostedService>.Instance, stack.Signal);
+            telemetry ?? TestTelemetry.None, logger ?? NullLogger<WatchHostedService>.Instance, stack.Signal);
         return (stack, source, catchUp, hosted);
     }
 
@@ -144,6 +147,193 @@ public sealed class WatchHostedServiceTests
         {
             await hosted.StopAsync(CancellationToken.None);
         }
+    }
+
+    private static WatchStatus StatusOf(WatchTestStack stack) => stack.Pipeline.GetStatuses(Project).ShouldHaveSingleItem();
+
+    private static async Task PassAfter(WatchTestStack stack, WatchHostedService hosted, TimeSpan delay)
+    {
+        stack.Time.Advance(delay);
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+    }
+
+    [RetryFact]
+    public async Task Reconcile_PathMissingAtStart_ReportsRetryingWithTheReason()
+    {
+        using var dir = TempDir.New("recovery-missing");
+        var path = Path.Combine(dir.Path, "gone");
+        var (stack, source, _, hosted) = NewStack();
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, path, 0, 0, TestContext.Current.CancellationToken);
+
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+
+        source.IsWatching(Project, path).ShouldBeFalse();
+        StatusOf(stack).State.ShouldBe(WatchState.Retrying);
+        StatusOf(stack).LastError.ShouldNotBeNull().ShouldContain("does not exist");
+    }
+
+    [RetryFact]
+    public async Task Reconcile_PathDeletedWhileWatched_StaysRetryingEvenAfterASync()
+    {
+        using var dir = TempDir.New("recovery-deleted");
+        var path = Directory.CreateDirectory(Path.Combine(dir.Path, "memory")).FullName;
+        var (stack, source, _, hosted) = NewStack();
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, path, 0, 0, TestContext.Current.CancellationToken);
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+        source.IsWatching(Project, path).ShouldBeTrue();
+
+        Directory.Delete(path, true);
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+        stack.Pipeline.MarkSynced(Project, path);
+
+        source.IsWatching(Project, path).ShouldBeFalse();
+        StatusOf(stack).State.ShouldBe(WatchState.Retrying);
+    }
+
+    [RetryFact]
+    public async Task Reconcile_PathReturnsBeforeARetry_StartsTheWatcherAndClearsTheError()
+    {
+        using var dir = TempDir.New("recovery-returns");
+        var path = Path.Combine(dir.Path, "memory");
+        var (stack, source, _, hosted) = NewStack();
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, path, 0, 0, TestContext.Current.CancellationToken);
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+
+        Directory.CreateDirectory(path);
+        await PassAfter(stack, hosted, WatchHostedService.RecoveryInterval);
+
+        source.IsWatching(Project, path).ShouldBeTrue();
+        source.WatcherFor(Project, path).ShouldNotBeNull().IncludeSubdirectories.ShouldBeTrue();
+        StatusOf(stack).State.ShouldNotBe(WatchState.Retrying);
+        StatusOf(stack).LastError.ShouldBeNull();
+    }
+
+    [RetryFact]
+    public async Task Reconcile_PassesBeforeTheRetryIsDue_DoNotUseUpRetries()
+    {
+        using var dir = TempDir.New("recovery-not-due");
+        var (stack, _, _, hosted) = NewStack();
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, Path.Combine(dir.Path, "gone"), 0, 0,
+            TestContext.Current.CancellationToken);
+
+        for (var pass = 0; pass < 10; pass++)
+        {
+            await PassAfter(stack, hosted, WatchHostedService.PollInterval);
+        }
+
+        stack.Store.Watches.ShouldHaveSingleItem();
+    }
+
+    [RetryFact]
+    public async Task Reconcile_ThreeFailedRetries_RemovesTheWatchAndWarns()
+    {
+        using var dir = TempDir.New("recovery-exhausted");
+        var path = Path.Combine(dir.Path, "gone");
+        var logger = new FakeLogger<WatchHostedService>();
+        var (stack, _, _, hosted) = NewStack(logger: logger);
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, path, 0, 0, TestContext.Current.CancellationToken);
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+
+        await PassAfter(stack, hosted, WatchHostedService.RecoveryInterval);
+        await PassAfter(stack, hosted, WatchHostedService.RecoveryInterval);
+        stack.Store.Watches.ShouldHaveSingleItem();
+        await PassAfter(stack, hosted, WatchHostedService.RecoveryInterval);
+
+        stack.Store.Watches.ShouldBeEmpty();
+        stack.Pipeline.GetStatuses(Project).ShouldBeEmpty();
+        var warning = logger.Collector.GetSnapshot().Where(r => r.Id.Id == 326).ShouldHaveSingleItem();
+        warning.Level.ShouldBe(LogLevel.Warning);
+        warning.Message.ShouldBe(
+            $"Watch recovery failed after 3 attempts; watch {Project} at {path} will be removed");
+    }
+
+    [RetryFact]
+    public async Task Reconcile_WatchRemovedDuringRetries_StartsTheCountAgainWhenReadded()
+    {
+        using var dir = TempDir.New("recovery-readd");
+        var path = Path.Combine(dir.Path, "gone");
+        var (stack, _, _, hosted) = NewStack();
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, path, 0, 0, TestContext.Current.CancellationToken);
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+        await PassAfter(stack, hosted, WatchHostedService.RecoveryInterval);
+        await PassAfter(stack, hosted, WatchHostedService.RecoveryInterval);
+
+        await stack.Service.RemoveAsync(Project, path, TestContext.Current.CancellationToken);
+        await stack.Store.AddWatchAsync(Project, path, 0, 0, TestContext.Current.CancellationToken);
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+        await PassAfter(stack, hosted, WatchHostedService.RecoveryInterval);
+
+        stack.Store.Watches.ShouldHaveSingleItem();
+    }
+
+    [RetryFact]
+    public async Task WatcherError_ReportsRetryingAndStopsTheWatcher()
+    {
+        using var dir = TempDir.New("recovery-error");
+        var (stack, source, _, hosted) = NewStack();
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, dir.Path, 0, 0, TestContext.Current.CancellationToken);
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+
+        source.HandleError(Project, dir.Path, new ErrorEventArgs(new IOException("zephyr")));
+
+        source.IsWatching(Project, dir.Path).ShouldBeFalse();
+        StatusOf(stack).State.ShouldBe(WatchState.Retrying);
+        StatusOf(stack).LastError.ShouldBe("zephyr");
+    }
+
+    [RetryFact]
+    public async Task Reconcile_StartThrowsForAnExistingDirectory_ReportsTheExceptionMessage()
+    {
+        using var dir = TempDir.New("recovery-start-throws");
+        var (stack, source, _, hosted) = NewStack();
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, dir.Path, 0, 0, TestContext.Current.CancellationToken);
+        source.BeforeEnable = _ => throw new IOException("zephyr limit");
+
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+
+        StatusOf(stack).State.ShouldBe(WatchState.Retrying);
+        StatusOf(stack).LastError.ShouldBe("zephyr limit");
+    }
+
+    [RetryFact]
+    public async Task Reconcile_WatcherErrorsWhileItIsStarting_CountsAsAFailedStart()
+    {
+        using var dir = TempDir.New("recovery-error-during-start");
+        var (stack, source, _, hosted) = NewStack();
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, dir.Path, 0, 0, TestContext.Current.CancellationToken);
+        source.BeforeEnable = _ => source.HandleError(Project, dir.Path, new ErrorEventArgs(new IOException("zephyr")));
+
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+
+        source.IsWatching(Project, dir.Path).ShouldBeFalse();
+        StatusOf(stack).State.ShouldBe(WatchState.Retrying);
+        StatusOf(stack).LastError.ShouldBe("zephyr");
+    }
+
+    [RetryFact]
+    public async Task Reconcile_FailedRetry_QueuesAnotherChangedFilesScan()
+    {
+        using var dir = TempDir.New("recovery-rescan");
+        var (stack, _, catchUp, hosted) = NewStack();
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, Path.Combine(dir.Path, "gone"), 0, 0,
+            TestContext.Current.CancellationToken);
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+        var first = catchUp.LastScan.ShouldNotBeNull();
+        await first;
+
+        await PassAfter(stack, hosted, WatchHostedService.RecoveryInterval);
+
+        catchUp.LastScan.ShouldNotBeSameAs(first);
     }
 
     private static async Task Eventually(Func<bool> condition)

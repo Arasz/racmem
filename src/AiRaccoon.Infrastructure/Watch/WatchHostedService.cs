@@ -25,6 +25,9 @@ public sealed partial class WatchHostedService : BackgroundService
     private readonly ILogger<WatchHostedService> _logger;
     private readonly IMemoryStore _memory;
     private readonly WatchPipeline _pipeline;
+    private readonly Dictionary<WatchKey, Recovery> _recovering = [];
+    private WatchKey? _starting;
+    private string? _startError;
     private readonly WatchReconcileSignal _reconcileSignal;
     private readonly HashSet<WatchKey> _registered = [];
     private readonly IWatchStore _store;
@@ -51,6 +54,7 @@ public sealed partial class WatchHostedService : BackgroundService
         _pipeline.Unregistered += OnWatchUnregistered;
         _pipeline.Recovered += OnWatchRecovered;
         _eventSource.Overflowed += OnWatchOverflowed;
+        _eventSource.Failed += OnWatcherFailed;
     }
 
     /// <summary>
@@ -59,11 +63,67 @@ public sealed partial class WatchHostedService : BackgroundService
     /// </summary>
     public static TimeSpan PollInterval { get; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>The wait before each retry of a lost watcher.</summary>
+    public static TimeSpan RecoveryInterval { get; } = TimeSpan.FromMinutes(5);
+
     /// <summary>
     ///     How often every enabled, non-stopped watch gets a changed-files scan, so a change whose
     ///     event never arrived heals without a restart. One pruned walk of the owner's roots costs about 0.1 CPU-s.
     /// </summary>
     public static TimeSpan HealInterval { get; } = TimeSpan.FromMinutes(5);
+
+    private const int RecoveryAttempts = 3;
+    private const string MissingPath = "watch path does not exist";
+    private const string StartFailed = "watcher could not be started";
+
+    private readonly record struct Recovery(int FailedAttempts, DateTimeOffset NextAttemptAt);
+
+    private void OnWatcherFailed(string projectId, string path, string reason)
+    {
+        var key = new WatchKey(projectId, path);
+        lock (_activeGate)
+        {
+            if (!_active.Contains(key))
+            {
+                // Raised while the pass is still starting this watcher: the pass counts it as a failed start.
+                if (_starting == key)
+                {
+                    _startError = reason;
+                }
+
+                return;
+            }
+        }
+
+        LoseWatcher(key, reason, _stopping);
+    }
+
+    /// <summary>
+    ///     Stops the watcher, reports the watch as lost and schedules the first retry. The queued
+    ///     changed-files scan deletes the entries of files that are gone.
+    /// </summary>
+    private void LoseWatcher(WatchKey key, string reason, CancellationToken cancellationToken)
+    {
+        _eventSource.Stop(key.ProjectId, key.Path);
+        // One lock for the check and the writes: a watch unregistered or already lost is left alone.
+        lock (_activeGate)
+        {
+            if (!_registered.Contains(key) || _recovering.ContainsKey(key) && !_active.Contains(key))
+            {
+                return;
+            }
+
+            _active.Remove(key);
+            _heldRescans.Remove(key);
+            _recovering[key] = new Recovery(0, _timeProvider.GetUtcNow() + RecoveryInterval);
+            _pipeline.MarkWatcherLost(key.ProjectId, key.Path, reason);
+        }
+
+        Log.WatcherLost(_logger, key.ProjectId, key.Path, reason);
+        _catchUp.EnqueueChangedFiles(key.ProjectId, key.Path, cancellationToken);
+    }
+
+    private static bool PathExists(string path) => Directory.Exists(path) || File.Exists(path);
 
     private void OnWatchRecovered(string projectId, string path)
     {
@@ -146,6 +206,8 @@ public sealed partial class WatchHostedService : BackgroundService
             _active.Remove(new WatchKey(projectId, path));
             _registered.Remove(new WatchKey(projectId, path));
             _heldRescans.Remove(new WatchKey(projectId, path));
+            _recovering.Remove(new WatchKey(projectId, path));
+            _pipeline.MarkWatcherRunning(projectId, path);
         }
     }
 
@@ -213,6 +275,7 @@ public sealed partial class WatchHostedService : BackgroundService
             _active.Clear();
             _registered.Clear();
             _heldRescans.Clear();
+            _recovering.Clear();
         }
 
         await base.StopAsync(cancellationToken);
@@ -246,7 +309,10 @@ public sealed partial class WatchHostedService : BackgroundService
                 lock (_activeGate)
                 {
                     wasActive = _active.Remove(key);
+                    _recovering.Remove(key);
                 }
+
+                _pipeline.MarkWatcherRunning(registration.ProjectId, registration.Path);
 
                 if (wasActive)
                 {
@@ -257,27 +323,91 @@ public sealed partial class WatchHostedService : BackgroundService
                 continue;
             }
 
-            bool started;
+            bool active, recovering;
+            Recovery recovery;
             lock (_activeGate)
             {
-                started = _active.Add(key);
+                active = _active.Contains(key);
+                recovering = _recovering.TryGetValue(key, out recovery);
             }
 
-            if (!started)
+            if (active)
+            {
+                if (!PathExists(registration.Path))
+                {
+                    pass.NoteWork();
+                    LoseWatcher(key, MissingPath, cancellationToken);
+                }
+
+                continue;
+            }
+
+            if (recovering && _timeProvider.GetUtcNow() < recovery.NextAttemptAt)
             {
                 continue;
             }
 
             pass.NoteWork();
-            bufferSize ??= await ReadBufferSizeAsync(cancellationToken);
-            _eventSource.Start(registration.ProjectId, registration.Path, bufferSize.Value);
-            if (registration.LastChangeTs == 0)
+            var exists = PathExists(registration.Path);
+            string? startError = null;
+            var running = false;
+            if (exists)
             {
-                _catchUp.EnqueueInitialScan(registration.ProjectId, registration.Path, cancellationToken);
+                bufferSize ??= await ReadBufferSizeAsync(cancellationToken);
+                lock (_activeGate)
+                {
+                    _starting = key;
+                    _startError = null;
+                }
+
+                _eventSource.Start(registration.ProjectId, registration.Path, bufferSize.Value);
+                lock (_activeGate)
+                {
+                    _starting = null;
+                    startError = _startError;
+                    running = startError is null && _eventSource.IsWatching(registration.ProjectId, registration.Path);
+                    if (running)
+                    {
+                        _active.Add(key);
+                        _recovering.Remove(key);
+                        // Under the same lock: a later failure must not have its marker cleared.
+                        _pipeline.MarkWatcherRunning(registration.ProjectId, registration.Path);
+                    }
+                }
+            }
+
+            if (running)
+            {
+                if (registration.LastChangeTs == 0)
+                {
+                    _catchUp.EnqueueInitialScan(registration.ProjectId, registration.Path, cancellationToken);
+                }
+                else
+                {
+                    _catchUp.EnqueueChangedFiles(registration.ProjectId, registration.Path, cancellationToken);
+                }
+            }
+            else if (!recovering)
+            {
+                LoseWatcher(key, startError ?? (exists ? StartFailed : MissingPath), cancellationToken);
+            }
+            else if (recovery.FailedAttempts + 1 < RecoveryAttempts)
+            {
+                _eventSource.Stop(registration.ProjectId, registration.Path);
+                lock (_activeGate)
+                {
+                    _recovering[key] = new Recovery(recovery.FailedAttempts + 1,
+                        _timeProvider.GetUtcNow() + RecoveryInterval);
+                }
+
+                // The scan guard drops a request made while a scan runs, so ask again before removal.
+                _catchUp.EnqueueChangedFiles(registration.ProjectId, registration.Path, cancellationToken);
             }
             else
             {
-                _catchUp.EnqueueChangedFiles(registration.ProjectId, registration.Path, cancellationToken);
+                Log.WatchRecoveryExhausted(_logger, RecoveryAttempts, registration.ProjectId, registration.Path);
+                await _store.RemoveWatchAsync(registration.ProjectId, registration.Path, cancellationToken);
+                _pipeline.UnregisterWatch(registration.ProjectId, registration.Path);
             }
         }
 
@@ -381,6 +511,14 @@ public sealed partial class WatchHostedService : BackgroundService
         [LoggerMessage(EventId = 324, Level = LogLevel.Warning,
             Message = "Watch buffer-size setting could not be read; starting the watcher with the default size")]
         public static partial void BufferSettingUnreadable(ILogger logger, Exception exception);
+
+        [LoggerMessage(EventId = 325, Level = LogLevel.Warning,
+            Message = "Watch for project {ProjectId} at {Path} has no watcher: {Reason}; retrying")]
+        public static partial void WatcherLost(ILogger logger, string projectId, string path, string reason);
+
+        [LoggerMessage(EventId = 326, Level = LogLevel.Warning,
+            Message = "Watch recovery failed after {Attempts} attempts; watch {ProjectId} at {Path} will be removed")]
+        public static partial void WatchRecoveryExhausted(ILogger logger, int attempts, string projectId, string path);
 
         [LoggerMessage(EventId = 323, Level = LogLevel.Information,
             Message = "Watch for project {ProjectId} at {Path} digested again after a failure; scanning it for changed files")]

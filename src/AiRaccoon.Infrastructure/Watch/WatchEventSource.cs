@@ -40,6 +40,12 @@ public sealed partial class WatchEventSource(
     /// <summary>Raised once per debounce window after the watcher for (projectId, path) overflowed and dropped events.</summary>
     public event Action<string, string>? Overflowed;
 
+    /// <summary>Raised when a watcher cannot start, or reports an error other than a buffer overflow.</summary>
+    public event Action<string, string, string>? Failed;
+
+    /// <summary>Test seam: runs on a configured watcher just before it is enabled.</summary>
+    internal Action<FileSystemWatcher>? BeforeEnable { get; set; }
+
     /// <summary>
     ///     Creates + enables the watcher for (projectId, path); idempotent; failures become error events.
     ///     <paramref name="bufferSize" /> is the OS event buffer (see <see cref="WatchBuffer" />); other platforms ignore it.
@@ -52,6 +58,7 @@ public sealed partial class WatchEventSource(
             return;
         }
 
+        string? startFailure = null;
         lock (_gate)
         {
             if (_watchers.ContainsKey(new WatchKey(projectId, normalized)))
@@ -103,6 +110,7 @@ public sealed partial class WatchEventSource(
                 watcher.Deleted += (_, e) => HandleDeleted(projectId, normalized, e);
                 watcher.Renamed += (_, e) => HandleRenamed(projectId, normalized, e);
                 watcher.Error += (_, e) => HandleError(projectId, normalized, e);
+                BeforeEnable?.Invoke(watcher);
                 watcher.EnableRaisingEvents = true;
                 _watchers[new WatchKey(projectId, normalized)] = watcher;
                 if (fileTarget is not null)
@@ -114,7 +122,13 @@ public sealed partial class WatchEventSource(
             {
                 watcher?.Dispose();
                 ReportError(projectId, normalized, ex);
+                startFailure = ex.Message;
             }
+        }
+
+        if (startFailure is not null)
+        {
+            Failed?.Invoke(projectId, normalized, startFailure);
         }
     }
 
@@ -201,6 +215,7 @@ public sealed partial class WatchEventSource(
         }
 
         ReportError(projectId, watchPath, exception ?? new IOException("FileSystemWatcher error"));
+        Failed?.Invoke(projectId, watchPath, exception?.Message ?? "FileSystemWatcher error");
     }
 
     /// <summary>Counts an overflow into the watch's open window, opening one (and its timer) on the first.</summary>
