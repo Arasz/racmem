@@ -317,10 +317,10 @@ internal static class MemorySql
 
     /// <summary>
     ///     Bank-wide pending-row existence check for PendingEmbedJob.HasWorkAsync, polled every 15s (BankMaintenanceHostedService.OnDemandPollInterval) — EXISTS short-circuits on the first row instead of counting the whole backlog on every
-    ///     poll.
+    ///     poll. INDEXED BY is required: after ANALYZE on an all-embedded bank the planner scans the table.
     /// </summary>
     public const string HasPendingEmbed =
-        "SELECT EXISTS(SELECT 1 FROM entries WHERE embed_state = 'pending' AND embed_attempts < 3 LIMIT 1)";
+        "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY idx_entries_embed_state WHERE embed_state = 'pending' AND embed_attempts < 3 LIMIT 1)";
 
     /// <summary>
     ///     Bank-wide pending-row COUNT sibling of <see cref="HasPendingEmbed" /> — PendingEmbedJob.CountOutstandingRowsAsync (WP3, #477), only called once per completed run, not on every 15s poll, so counting the whole backlog is affordable
@@ -391,7 +391,7 @@ internal static class MemorySql
     ///     or a permanently-poisoned row would keep this (and therefore the 15s on-demand poll) true forever.
     /// </summary>
     public const string HasPendingCodeEmbed =
-        "SELECT EXISTS(SELECT 1 FROM code_entries WHERE embed_state = 'pending' AND embed_attempts < 3 LIMIT 1)";
+        "SELECT EXISTS(SELECT 1 FROM code_entries INDEXED BY idx_code_entries_embed_state WHERE embed_state = 'pending' AND embed_attempts < 3 LIMIT 1)";
 
     /// <summary>
     ///     Bank-wide pending code-row count — CodeReindexJob.CountOutstandingRowsAsync (WP3, #477) and `doctor`'s

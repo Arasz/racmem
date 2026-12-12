@@ -11,6 +11,7 @@ What's new list.
 
 Newest first; add each release's line in the same PR that adds its file.
 
+- [6.0.7 — an idle server stops reading the whole bank](6.0.7-idle-polls-stop-scanning-the-bank.md)
 - [6.0.6 — a lost watcher is reported, retried and then removed](6.0.6-a-lost-watcher-is-reported-and-retried.md)
 - [6.0.5 — the manual checklist covers a busy bank and an unread file](6.0.5-checklist-covers-a-busy-bank.md)
 - [6.0.4 — a busy bank is retried, and an unchanged file is not read](6.0.4-busy-retry-and-no-read.md)
