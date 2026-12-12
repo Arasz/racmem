@@ -193,7 +193,7 @@ public sealed class WatchHostedServiceTests
     }
 
     [RetryFact]
-    public async Task Reconcile_PathReturnsBeforeTheLastRetry_StartsTheWatcherAndClearsTheError()
+    public async Task Reconcile_PathReturnsBeforeARetry_StartsTheWatcherAndClearsTheError()
     {
         using var dir = TempDir.New("recovery-returns");
         var path = Path.Combine(dir.Path, "memory");
@@ -206,6 +206,7 @@ public sealed class WatchHostedServiceTests
         await PassAfter(stack, hosted, WatchHostedService.RecoveryInterval);
 
         source.IsWatching(Project, path).ShouldBeTrue();
+        source.WatcherFor(Project, path).ShouldNotBeNull().IncludeSubdirectories.ShouldBeTrue();
         StatusOf(stack).State.ShouldNotBe(WatchState.Retrying);
         StatusOf(stack).LastError.ShouldBeNull();
     }

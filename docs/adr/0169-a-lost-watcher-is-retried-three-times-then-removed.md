@@ -27,3 +27,8 @@ deleted while the server ran left a watcher that reported nothing.
 - A folder that returns after about 15 minutes must be registered again with `add_watch`.
 - The retry count lives in the server process. A restart starts the count again.
 - A disabled project is not checked and its count is dropped.
+- The retries protect the registration, not the entries: the scan queued at the first loss deletes entries of missing
+  files at once.
+- A single watched file that is absent during a pass is lost until the next retry, 5 minutes later.
+- Removal is shared by every process on the bank. Two `serve` processes on one bank are not coordinated: a start that
+  keeps failing in one of them (for example, at the OS watcher limit) removes the watch for both.
