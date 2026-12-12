@@ -56,7 +56,7 @@ EventId 899 — the line that means a replace ran — while the wait/held/rows m
 
 (Remeasured 2026-11-06, ADR-0143: **219**. `WatchEventSource` takes 299, the free id just below its
 300-301: 302-303 belong to `WatchPipeline`, so a block grown upward would interleave with it. `WatchHostedService`
-grows from 320-323 to 320-324 for a buffer-size setting that could not be read. +2 over the 217 below.)
+grows from 320-323 to 320-324 for a buffer-size setting that could not be read, and to 320-326 (ADR-0169) for a lost watcher and its removal. +2 over the 217 below.)
 
 (Remeasured 2026-10-23, task/air-ort-node-placement-log-summary: **217**. `OrtSessionLog` takes 450-452 in
 the gap after `CudaFallbackReporter`'s 449: one node-placement line per ONNX Runtime session, the line

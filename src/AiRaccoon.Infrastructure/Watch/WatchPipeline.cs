@@ -69,6 +69,7 @@ public sealed partial class WatchPipeline(
     private readonly Lock _gate = new();
     private readonly Dictionary<WatchKey, WatchEvent> _pending = [];
     private readonly Dictionary<WatchKey, WatchRuntimeState> _runtime = [];
+    private readonly Dictionary<WatchKey, string> _lostWatchers = [];
     private readonly Dictionary<WatchKey, SortedDictionary<string, SkipReason>> _skipped = [];
     private readonly Dictionary<string, List<string>> _watchPathsByProject = [with(StringComparer.Ordinal)];
 
@@ -129,6 +130,7 @@ public sealed partial class WatchPipeline(
         lock (_gate)
         {
             _runtime.Remove(new WatchKey(projectId, normalized));
+            _lostWatchers.Remove(new WatchKey(projectId, normalized));
             _skipped.Remove(new WatchKey(projectId, normalized));
             if (_watchPathsByProject.TryGetValue(projectId, out var watches))
             {
@@ -159,6 +161,23 @@ public sealed partial class WatchPipeline(
             {
                 _runtime[new WatchKey(projectId, normalized)] = current with { State = WatchState.Scanning, LastError = null };
             }
+        }
+    }
+
+    /// <summary>Reports the watch as retrying with <paramref name="reason" /> until its watcher runs again, whatever its scans do.</summary>
+    public void MarkWatcherLost(string projectId, string path, string reason)
+    {
+        lock (_gate)
+        {
+            _lostWatchers[new WatchKey(projectId, IngestPath.Normalize(path))] = reason;
+        }
+    }
+
+    public void MarkWatcherRunning(string projectId, string path)
+    {
+        lock (_gate)
+        {
+            _lostWatchers.Remove(new WatchKey(projectId, IngestPath.Normalize(path)));
         }
     }
 
@@ -249,7 +268,9 @@ public sealed partial class WatchPipeline(
     private WatchStatus ToStatus(WatchKey key, WatchRuntimeState state)
     {
         var skipped = _skipped.GetValueOrDefault(key);
-        return new WatchStatus(key.ProjectId, key.Path, state.State, state.LastError, state.LastSync,
+        var lost = _lostWatchers.GetValueOrDefault(key);
+        return new WatchStatus(key.ProjectId, key.Path, lost is null ? state.State : WatchState.Retrying,
+            lost ?? state.LastError, state.LastSync,
             skipped?.Count ?? 0,
             skipped?.Take(WatchStatus.MaxListedSkips).Select(kv => new SkippedFile(kv.Key, kv.Value)).ToArray());
     }

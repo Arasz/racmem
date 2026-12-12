@@ -40,6 +40,9 @@ public sealed partial class WatchEventSource(
     /// <summary>Raised once per debounce window after the watcher for (projectId, path) overflowed and dropped events.</summary>
     public event Action<string, string>? Overflowed;
 
+    /// <summary>Raised when a running watcher reports an error other than a buffer overflow.</summary>
+    public event Action<string, string, string>? Failed;
+
     /// <summary>
     ///     Creates + enables the watcher for (projectId, path); idempotent; failures become error events.
     ///     <paramref name="bufferSize" /> is the OS event buffer (see <see cref="WatchBuffer" />); other platforms ignore it.
@@ -201,6 +204,7 @@ public sealed partial class WatchEventSource(
         }
 
         ReportError(projectId, watchPath, exception ?? new IOException("FileSystemWatcher error"));
+        Failed?.Invoke(projectId, watchPath, exception?.Message ?? "FileSystemWatcher error");
     }
 
     /// <summary>Counts an overflow into the watch's open window, opening one (and its timer) on the first.</summary>
