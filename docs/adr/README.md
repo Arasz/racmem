@@ -204,6 +204,7 @@ has every name; the records keep theirs, because a record is frozen.
 | [0167 — One verb per action, one line per verb](0167-one-verb-per-action-one-line-per-verb.md) | `settings` groups by the operator's question (security, search, maintenance, metrics), a parameter is one command with its value as the argument, `list` is the only read verb, and every listed description fits 107 characters with no parenthetical — gated by `CliDescriptionBudgetTests`. Ships 6.0.0 | — |
 | [0168 — Bank-busy is transient, and an unchanged file is not read](0168-bank-busy-is-transient-and-an-unchanged-file-is-not-read.md) | A busy log chunk and a busy digest are retried in place and not counted as faults; the digest skips the content read when the recorded write time and size prove the file unchanged, and claims the path before it reads. Amends 0156 §(d), 0121 and 0161 §2. Ships 6.0.4 | — |
 | [0169 — A lost watcher is retried three times, then the watch is removed](0169-a-lost-watcher-is-retried-three-times-then-removed.md) | A missing path, failed start or watcher error reports `Retrying`; 3 retries 5 minutes apart, then the registration is removed with a warning. Ships 6.0.6 | — |
+| [0170 — The pending-row polls name their index](0170-the-pending-row-polls-name-their-index.md) | The two 15 s pending-row checks use `INDEXED BY` on the `embed_state` index, because after `ANALYZE` the planner scanned the whole table. Ships 6.0.7 | — |
 
 ## Numbers never used
 
