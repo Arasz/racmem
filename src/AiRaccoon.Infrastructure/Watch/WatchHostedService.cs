@@ -370,13 +370,14 @@ public sealed partial class WatchHostedService : BackgroundService
                     {
                         _active.Add(key);
                         _recovering.Remove(key);
+                        // Under the same lock: a later failure must not have its marker cleared.
+                        _pipeline.MarkWatcherRunning(registration.ProjectId, registration.Path);
                     }
                 }
             }
 
             if (running)
             {
-                _pipeline.MarkWatcherRunning(registration.ProjectId, registration.Path);
                 if (registration.LastChangeTs == 0)
                 {
                     _catchUp.EnqueueInitialScan(registration.ProjectId, registration.Path, cancellationToken);
@@ -398,6 +399,9 @@ public sealed partial class WatchHostedService : BackgroundService
                     _recovering[key] = new Recovery(recovery.FailedAttempts + 1,
                         _timeProvider.GetUtcNow() + RecoveryInterval);
                 }
+
+                // The scan guard drops a request made while a scan runs, so ask again before removal.
+                _catchUp.EnqueueChangedFiles(registration.ProjectId, registration.Path, cancellationToken);
             }
             else
             {

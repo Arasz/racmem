@@ -288,6 +288,54 @@ public sealed class WatchHostedServiceTests
         StatusOf(stack).LastError.ShouldBe("zephyr");
     }
 
+    [RetryFact]
+    public async Task Reconcile_StartThrowsForAnExistingDirectory_ReportsTheExceptionMessage()
+    {
+        using var dir = TempDir.New("recovery-start-throws");
+        var (stack, source, _, hosted) = NewStack();
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, dir.Path, 0, 0, TestContext.Current.CancellationToken);
+        source.BeforeEnable = _ => throw new IOException("zephyr limit");
+
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+
+        StatusOf(stack).State.ShouldBe(WatchState.Retrying);
+        StatusOf(stack).LastError.ShouldBe("zephyr limit");
+    }
+
+    [RetryFact]
+    public async Task Reconcile_WatcherErrorsWhileItIsStarting_CountsAsAFailedStart()
+    {
+        using var dir = TempDir.New("recovery-error-during-start");
+        var (stack, source, _, hosted) = NewStack();
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, dir.Path, 0, 0, TestContext.Current.CancellationToken);
+        source.BeforeEnable = _ => source.HandleError(Project, dir.Path, new ErrorEventArgs(new IOException("zephyr")));
+
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+
+        source.IsWatching(Project, dir.Path).ShouldBeFalse();
+        StatusOf(stack).State.ShouldBe(WatchState.Retrying);
+        StatusOf(stack).LastError.ShouldBe("zephyr");
+    }
+
+    [RetryFact]
+    public async Task Reconcile_FailedRetry_QueuesAnotherChangedFilesScan()
+    {
+        using var dir = TempDir.New("recovery-rescan");
+        var (stack, _, catchUp, hosted) = NewStack();
+        stack.Enable();
+        await stack.Store.AddWatchAsync(Project, Path.Combine(dir.Path, "gone"), 0, 0,
+            TestContext.Current.CancellationToken);
+        await hosted.ReconcileAsync(TestContext.Current.CancellationToken);
+        var first = catchUp.LastScan.ShouldNotBeNull();
+        await first;
+
+        await PassAfter(stack, hosted, WatchHostedService.RecoveryInterval);
+
+        catchUp.LastScan.ShouldNotBeSameAs(first);
+    }
+
     private static async Task Eventually(Func<bool> condition)
     {
         var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 10;
