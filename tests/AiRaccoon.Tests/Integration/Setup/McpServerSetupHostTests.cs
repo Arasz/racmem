@@ -136,7 +136,7 @@ public class McpServerSetupHostTests : IAsyncLifetime
     ///     asserted the opposite for a host shape that no longer exists.
     /// </summary>
     [RetryFact]
-    public void HttpHost_RegistersTheRuntimeSampler_TheFlusherTakesOptionally()
+    public void HttpHost_RegistersTheRuntimeSampler()
     {
         using var lease = LoopbackPort.Reserve();
         var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));

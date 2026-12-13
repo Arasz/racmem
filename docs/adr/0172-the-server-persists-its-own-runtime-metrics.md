@@ -22,6 +22,10 @@ saves them through the existing measurement buffer, under `__self_metrics__`. On
 
 ## Consequences
 
-- About 5 rows each 30 s (9 on Windows) while the server runs; the metrics retention job removes them.
+- About 5 rows each 30 s (9 on Windows), so about 14,000 to 26,000 rows a day. The retention job removes rows
+  older than `metrics.retention-days` (default 28) for every project id, and cloud sync does not carry the
+  `metrics` table.
+- An idle server now commits one small transaction each flush interval, over a pooled connection, where it
+  wrote nothing before. A longer flush interval lowers both the rate and the sample count.
 - Counters are totals since start, so a rate needs two rows.
 - An idle flush that holds only samples records no `metrics.flush` span.

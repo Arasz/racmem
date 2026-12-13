@@ -39,7 +39,8 @@ public sealed class RuntimeMetricsSampler : IRuntimeSampler, IDisposable
     }
 
     public static bool IsSample(string name) =>
-        name.StartsWith("dotnet.", StringComparison.Ordinal) || name.StartsWith("process.io.", StringComparison.Ordinal);
+        name.StartsWith(MetricsConfigKeys.RuntimeMetricPrefix, StringComparison.Ordinal)
+        || name.StartsWith(MetricsConfigKeys.ProcessIoMetricPrefix, StringComparison.Ordinal);
 
     public IReadOnlyList<Measurement> Sample()
     {
