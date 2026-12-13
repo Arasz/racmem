@@ -39,13 +39,6 @@ public sealed class FileIngestor(
 
     private static readonly FileSniffer Sniffer = new();
 
-    /// <summary>The rows of a file's position partition that are not its own: notes citing it.</summary>
-    private static readonly string SelectCitingRows = $"""
-                                                       SELECT id, chunk_index FROM entries
-                                                       WHERE source_file = @path AND path IS NOT @path
-                                                         AND ({MemorySql.ContextKeyExpression("")}) = ({MemorySql.ContextKeyExpression("@")})
-                                                       """;
-
     /// <summary>
     ///     Ignore rules apply ahead of routing, for both the memory and code pipelines —
     ///     <see cref="ResolveIgnoreRootAsync" /> finds the right root. Rows are left <c>pending</c>;
@@ -342,7 +335,7 @@ public sealed class FileIngestor(
             """, bucketParams, cancellationToken));
         var entryType = entryTypeClassifier.ResolveStoredValue(previous?.EntryType, path, path);
         var ttlDays = previous?.TtlDays;
-        var citing = (await connection.QueryAsync<(long Id, long ChunkIndex)>(Def(SelectCitingRows, bucketParams, cancellationToken)))
+        var citing = (await connection.QueryAsync<(long Id, long ChunkIndex)>(Def(MemorySql.SelectCitingRows, bucketParams, cancellationToken)))
             .Select(row => new PartitionRow(row.Id, false, row.ChunkIndex)).ToList();
         var totalChunks = rows.Count + citing.Count;
         var inserted = 0;
