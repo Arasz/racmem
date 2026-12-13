@@ -23,6 +23,8 @@ public sealed partial class CodeEmbedder(
     /// </summary>
     internal const int BatchSize = 32;
 
+    private const string EngineProbeText = "class Probe { }";
+
     public async Task<QueryVector> EmbedQueryAsync(SqliteConnection connection, string query,
         CancellationToken cancellationToken)
     {
@@ -206,6 +208,7 @@ public sealed partial class CodeEmbedder(
         CancellationToken cancellationToken)
     {
         var embedded = 0;
+        var probed = false;
         foreach (var row in slice)
         {
             try
@@ -215,6 +218,16 @@ public sealed partial class CodeEmbedder(
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                // An engine that cannot answer at all fails the pass, and no row is charged for it.
+                if (!probed)
+                {
+                    probed = true;
+                    if (!await EngineAnswersAsync(generator, cancellationToken))
+                    {
+                        throw;
+                    }
+                }
+
                 var attempts = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
                     MemorySql.IncrementCodeEmbedAttempts, new { id = row.Id }, cancellationToken: cancellationToken));
                 Log.CodeRowEmbedAttemptFailed(logger, row.Id, row.Path, attempts,
@@ -227,6 +240,20 @@ public sealed partial class CodeEmbedder(
         }
 
         return embedded;
+    }
+
+    private static async Task<bool> EngineAnswersAsync(IEmbeddingGenerator<string, Embedding<float>> generator,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await generator.GenerateAsync([EngineProbeText], cancellationToken: cancellationToken);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     private static async Task<int> MarkEmbeddedAsync(SqliteConnection connection, long id,

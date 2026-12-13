@@ -75,6 +75,23 @@ public sealed class EmbedDrainContinuousTests : IDisposable
 
     /// <summary>A failed row leaves a full batch one short; the backlog behind it must not wait for the next poll.</summary>
     [RetryFact]
+    public async Task AFullCodeBatchThatThrows_DoesNotReSignal()
+    {
+        var pump = TestData.NewEmbedDrainPump();
+        var service = NewService(pump, new SequencedCodeEmbedder(1) { EngineDown = true });
+
+        using var cts = new CancellationTokenSource();
+        var serviceScheduler = TestData.ScheduleAlone(service);
+        await serviceScheduler.StartAsync(cts.Token);
+        pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Code)).ShouldBeTrue();
+
+        (await service.Drains.WaitAsync(1, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue();
+        await serviceScheduler.StopAsync(TestContext.Current.CancellationToken);
+
+        pump.EnqueuedCount.ShouldBe(1, "an outage waits for the next poll instead of spending row attempts");
+    }
+
+    [RetryFact]
     public async Task AFullBatchWithOneFailedRow_StillReSignals()
     {
         var pump = TestData.NewEmbedDrainPump();
@@ -183,6 +200,9 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         /// <summary>Rows of each batch that are read but not embedded.</summary>
         public int FailedPerBatch { get; init; }
 
+        /// <summary>Every batch fails as a whole, as when the engine is down.</summary>
+        public bool EngineDown { get; init; }
+
         private readonly Lock _gate = new();
         private int _next;
 
@@ -190,6 +210,11 @@ public sealed class EmbedDrainContinuousTests : IDisposable
 
         public Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit, CancellationToken cancellationToken)
         {
+            if (EngineDown)
+            {
+                throw new InvalidOperationException("engine down");
+            }
+
             int rows;
             lock (_gate)
             {
