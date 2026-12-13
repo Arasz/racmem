@@ -8,7 +8,10 @@ using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Setup;
 using AiRaccoon.Setup.Extensions;
 using AiRaccoon.Tests.TestHelpers;
+using AiRaccoon.Infrastructure.Logging;
 using AiRaccoon.Infrastructure.Metrics;
+using AiRaccoon.Infrastructure.Scheduling;
+using AiRaccoon.Tests.Unit.Observability;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.Extensions.DependencyInjection;
@@ -155,18 +158,30 @@ public class McpServerSetupHostTests : IAsyncLifetime
             .ShouldContain(service => service is ExtractionHostedService);
     }
 
-    /// <summary>
-    ///     Same inversion for the sweep loop: always registered on the sole host; the deleted
-    ///     StdioOnlyHost_DoesNotRegister twin is its red-first predecessor.
-    /// </summary>
     [RetryFact]
-    public void HttpHost_RegistersTheSweepHostedService()
+    public void HttpHost_RegistersEveryBackgroundTaskType()
     {
         using var lease = LoopbackPort.Reserve();
         var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
 
-        host.Services.GetServices<IHostedService>()
-            .ShouldContain(service => service is SweepHostedService);
+        var declared = ProductAssemblies.All().SelectMany(a => a.GetTypes())
+            .Where(t => t is { IsAbstract: false, IsInterface: false } && typeof(IBackgroundTask).IsAssignableFrom(t))
+            .ToList();
+
+        declared.ShouldContain(typeof(SweepTask));
+        host.Services.GetServices<IBackgroundTask>().Select(t => t.GetType()).ShouldBe(declared, ignoreOrder: true);
+    }
+
+    [RetryFact]
+    public void HttpHost_StartsTheSchedulerAfterTheLogFlusher_SoItStopsFirst()
+    {
+        using var lease = LoopbackPort.Reserve();
+        var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
+
+        var hosted = host.Services.GetServices<IHostedService>().Select(s => s.GetType()).ToList();
+
+        hosted.ShouldContain(typeof(LogFlusher));
+        hosted.IndexOf(typeof(BackgroundScheduler)).ShouldBeGreaterThan(hosted.IndexOf(typeof(LogFlusher)));
     }
 
     [RetryFact]

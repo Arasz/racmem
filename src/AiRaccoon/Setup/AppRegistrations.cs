@@ -27,6 +27,7 @@ using AiRaccoon.Infrastructure.Ingestion;
 using AiRaccoon.Infrastructure.Logging;
 using AiRaccoon.Infrastructure.Maintenance;
 using AiRaccoon.Infrastructure.Metrics;
+using AiRaccoon.Infrastructure.Scheduling;
 using AiRaccoon.Infrastructure.Observability;
 using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Infrastructure.Promotion;
@@ -385,7 +386,8 @@ internal static partial class AppRegistrations
         private void RegisterLongLivedBackgroundServices()
         {
             services.AddHostedService<ExtractionHostedService>();
-            services.AddHostedService<SweepHostedService>();
+            services.AddSingleton<IBackgroundTask, SweepTask>();
+            services.AddHostedService<BackgroundScheduler>();
         }
 
         private void RegisterWatchServices()

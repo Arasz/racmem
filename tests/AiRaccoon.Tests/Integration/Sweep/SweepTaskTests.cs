@@ -1,7 +1,9 @@
 using AiRaccoon.Core.Access;
 using AiRaccoon.Core.Degradation;
 using AiRaccoon.Core.Memory;
+using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Degradation;
+using AiRaccoon.Infrastructure.Scheduling;
 using AiRaccoon.Infrastructure.Sqlite;
 using AiRaccoon.Tests.TestHelpers;
 using Microsoft.Extensions.Logging.Testing;
@@ -20,7 +22,7 @@ namespace AiRaccoon.Tests.Integration.Sweep;
 /// </summary>
 [Trait(TestCategories.Category, TestCategories.Integration)]
 [Trait(TestCategories.Speed, TestCategories.Fast)]
-public sealed class SweepHostedServiceTests : IDisposable
+public sealed class SweepTaskTests : IDisposable
 {
     private const string ProjectId = "acme";
 
@@ -30,19 +32,21 @@ public sealed class SweepHostedServiceTests : IDisposable
     private static readonly DateTimeOffset FixedNow = new(2026, 1, 15, 12, 0, 0, TimeSpan.Zero);
 
     private readonly string _dataRoot = TestData.CreateTempRoot("sweep-hosted-service");
-    private readonly SweepHostedService _service;
+    private readonly BackgroundScheduler _scheduler;
     private readonly SqliteMemoryStore _store;
     private readonly FakeTimeProvider _time;
 
-    public SweepHostedServiceTests()
+    public SweepTaskTests()
     {
         var options = TestData.CreateInfrastructureOptions(_dataRoot);
         var factory = new SqliteConnectionFactory(options, NullKeyProvider.Resolver(options));
         _time = new FakeTimeProvider(FixedNow);
         _store = TestData.CreateMemoryStore(factory,
             new FakeLogger<SqliteMemoryStore>(), new SqliteMemorySourceStore(factory), new SingleChunkChunker(), _time, TestData.CreateEmbeddingService(), null, null, null, null, null, null, null);
-        _service = new SweepHostedService(_store, new SweepService(_store, _time), _time,
-            TestTelemetry.None, new FakeLogger<SweepHostedService>());
+        var sweep = new SweepTask(_store, new SweepService(_store, _time), TestTelemetry.None,
+            new FakeLogger<SweepTask>());
+        _scheduler = new BackgroundScheduler([sweep], _time, new NoMeasurements(), TestTelemetry.None,
+            new FakeLogger<BackgroundScheduler>());
     }
 
     public void Dispose()
@@ -98,13 +102,13 @@ public sealed class SweepHostedServiceTests : IDisposable
     private async Task RunOneTickAsync()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        await _service.StartAsync(cancellationToken);
-        await _service.TimerArmed.WaitAsync(1, cancellationToken);
+        await _scheduler.StartAsync(cancellationToken);
+        await _scheduler.Waits.WaitAsync(1, cancellationToken);
 
         _time.Advance(TimeSpan.FromHours(IntervalHours));
 
-        await _service.Ticks.WaitAsync(1, cancellationToken);
-        await _service.StopAsync(cancellationToken);
+        await _scheduler.Waits.WaitAsync(2, cancellationToken);
+        await _scheduler.StopAsync(cancellationToken);
     }
 
     private async Task<IReadOnlyList<string>> RemainingHashesAsync()
@@ -112,5 +116,10 @@ public sealed class SweepHostedServiceTests : IDisposable
         var entries = await _store.ListContextAsync(ProjectId, ContextNaming.ProjectContext(ProjectId),
             TestContext.Current.CancellationToken);
         return [.. entries.Select(e => e.Hash)];
+    }
+
+    private sealed class NoMeasurements : IMeasurementRecorder
+    {
+        public void Record(Measurement measurement) { }
     }
 }

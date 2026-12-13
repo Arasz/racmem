@@ -3,7 +3,7 @@ using AiRaccoon.Core.Degradation;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Maintenance;
-using Microsoft.Extensions.Hosting;
+using AiRaccoon.Infrastructure.Scheduling;
 using Microsoft.Extensions.Logging;
 
 namespace AiRaccoon.Infrastructure.Degradation;
@@ -12,36 +12,32 @@ namespace AiRaccoon.Infrastructure.Degradation;
 ///     The reaper: on its cadence it sweeps every project's committed entries against the stored
 ///     rating threshold and deletes the expired ones (see docs/work/records/wip/features-agent-memory/spec-issue-1.md, FR-MEM-1.15).
 /// </summary>
-public sealed partial class SweepHostedService(
+public sealed partial class SweepTask(
     IMemoryStore store,
     ISweepService sweeper,
-    TimeProvider timeProvider,
     IOperationTelemetry telemetry,
-    ILogger<SweepHostedService> logger)
-    : BackgroundService
+    ILogger<SweepTask> logger)
+    : IBackgroundTask
 {
     /// <summary>Never a setting: a dry-run knob would turn the reaper into a no-op. The kill switch is sweep.enabled.</summary>
     private const bool DryRun = false;
 
     internal const string OperationName = "sweep.reaper";
 
-    /// <summary>Completed after each sweep pass; test seam.</summary>
-    internal TickSignal Ticks { get; } = new();
+    public string Name => "sweep";
 
-    /// <summary>Completed once the periodic timer is armed; test seam (there is no startup pass).</summary>
-    internal TickSignal TimerArmed { get; } = new();
+    public int Order => 3;
 
-    /// <summary>Completed after each post-tick interval re-read; test seam.</summary>
-    internal TickSignal IntervalReReads { get; } = new();
+    public TimeSpan ExpectedDuration => TimeSpan.FromMinutes(1);
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    public ValueTask<TimeSpan> ReadIntervalAsync(CancellationToken cancellationToken) =>
+        new(ReadIntervalSafeAsync(cancellationToken));
+
+    /// <summary>Sweeps every project; nothing is left waiting afterwards.</summary>
+    public async Task<long> RunAsync(CancellationToken cancellationToken)
     {
-        // No startup pass: nothing is due at process start, and the first tick is the first sweep.
-        using var timer = new PeriodicTimer(await ReadIntervalSafeAsync(stoppingToken),
-            timeProvider);
-        TimerArmed.Increment();
-        await timer.RunTicksAsync(RunOnceAsync, ex => Log.RunFailed(logger, ex), stoppingToken,
-            Ticks.Increment, ReadIntervalSafeAsync, IntervalReReads.Increment);
+        await RunOnceAsync(cancellationToken);
+        return 0;
     }
 
     /// <summary>One sweep pass: kill-switch check, then a per-project sweep. Test seam.</summary>
@@ -185,9 +181,6 @@ public sealed partial class SweepHostedService(
         [LoggerMessage(EventId = 534, Level = LogLevel.Information,
             Message = "Sweep pass complete: {Projects} projects, {Deleted} entries deleted")]
         public static partial void RunCompleted(ILogger logger, int projects, int deleted);
-
-        [LoggerMessage(EventId = 535, Level = LogLevel.Error, Message = "Sweep run failed")]
-        public static partial void RunFailed(ILogger logger, Exception exception);
 
         [LoggerMessage(EventId = 536, Level = LogLevel.Warning,
             Message = "Sweep interval read failed; falling back to the default")]

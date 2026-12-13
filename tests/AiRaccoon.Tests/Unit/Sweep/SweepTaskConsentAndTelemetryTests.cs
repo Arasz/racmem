@@ -15,20 +15,20 @@ namespace AiRaccoon.Tests.Unit.Sweep;
 ///     H6 (the reaper honours a project's access mode), H7 (a pass that deletes emits exactly one
 ///     span, a no-op pass emits none) and H8 (a pass with per-project failures does not report
 ///     result=success) — against a fast in-memory <see cref="FakeSweepStore" /> rather than
-///     SweepHostedServiceTests' real SQLite bank, so many small scenarios stay cheap.
+///     SweepTaskTests' real SQLite bank, so many small scenarios stay cheap.
 /// </summary>
 [Trait(TestCategories.Category, TestCategories.Unit)]
 [Trait(TestCategories.Speed, TestCategories.Fast)]
-public sealed class SweepHostedServiceConsentAndTelemetryTests
+public sealed class SweepTaskConsentAndTelemetryTests
 {
     private static readonly DateTimeOffset FixedNow = new(2026, 1, 15, 12, 0, 0, TimeSpan.Zero);
 
-    private static (FakeSweepStore Store, SweepHostedService Service) NewStack(IOperationTelemetry? telemetry = null)
+    private static (FakeSweepStore Store, SweepTask Service) NewStack(IOperationTelemetry? telemetry = null)
     {
         var store = new FakeSweepStore();
         var time = new FakeTimeProvider(FixedNow);
-        var service = new SweepHostedService(store, new SweepService(store, time), time,
-            telemetry ?? TestTelemetry.None, NullLogger<SweepHostedService>.Instance);
+        var service = new SweepTask(store, new SweepService(store, time),
+            telemetry ?? TestTelemetry.None, NullLogger<SweepTask>.Instance);
         return (store, service);
     }
 
@@ -102,7 +102,7 @@ public sealed class SweepHostedServiceConsentAndTelemetryTests
     [Fact]
     public async Task RunOnce_DeletesAnEntry_EmitsExactlyOneSpan_WithADeletedCountAboveZero()
     {
-        using var probe = new BackgroundTelemetryProbe(SweepHostedService.OperationName);
+        using var probe = new BackgroundTelemetryProbe(SweepTask.OperationName);
         var (store, service) = NewStack(probe.Telemetry);
         store.Projects.Clear();
         store.Projects.Add("acme");
@@ -120,7 +120,7 @@ public sealed class SweepHostedServiceConsentAndTelemetryTests
     [Fact]
     public async Task RunOnce_DeletesNothing_EmitsNoSpan_ButStillRecordsTheCounterAndDuration()
     {
-        using var probe = new BackgroundTelemetryProbe(SweepHostedService.OperationName);
+        using var probe = new BackgroundTelemetryProbe(SweepTask.OperationName);
         var (store, service) = NewStack(probe.Telemetry);
         store.Projects.Clear();
         store.Projects.Add("acme");
@@ -139,7 +139,7 @@ public sealed class SweepHostedServiceConsentAndTelemetryTests
     [Fact]
     public async Task RunOnce_AllProjectsThrow_ResultIsNotSuccess()
     {
-        using var probe = new BackgroundTelemetryProbe(SweepHostedService.OperationName);
+        using var probe = new BackgroundTelemetryProbe(SweepTask.OperationName);
         var (store, service) = NewStack(probe.Telemetry);
         store.Projects.Clear();
         store.Projects.AddRange(["p1", "p2", "p3"]);
@@ -157,7 +157,7 @@ public sealed class SweepHostedServiceConsentAndTelemetryTests
     [Fact]
     public async Task RunOnce_OneOfThreeThrows_OthersStillProcessed_AndTheFailureIsVisible()
     {
-        using var probe = new BackgroundTelemetryProbe(SweepHostedService.OperationName);
+        using var probe = new BackgroundTelemetryProbe(SweepTask.OperationName);
         var (store, service) = NewStack(probe.Telemetry);
         store.Projects.Clear();
         store.Projects.AddRange(["p1", "p2", "p3"]);
@@ -182,7 +182,7 @@ public sealed class SweepHostedServiceConsentAndTelemetryTests
     [Fact]
     public async Task RunOnce_CleanPass_StillRecordsSuccess()
     {
-        using var probe = new BackgroundTelemetryProbe(SweepHostedService.OperationName);
+        using var probe = new BackgroundTelemetryProbe(SweepTask.OperationName);
         var (store, service) = NewStack(probe.Telemetry);
         store.Projects.Clear();
         store.Projects.Add("acme");

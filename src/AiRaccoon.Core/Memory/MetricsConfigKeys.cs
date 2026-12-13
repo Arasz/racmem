@@ -106,13 +106,15 @@ public static class MetricsConfigKeys
 
     public const string ProcessIoMetricPrefix = "process.io.";
 
+    public const string SchedulerMetricPrefix = "scheduler.";
+
     /// <summary>
     ///     Every internal-series prefix MetricsReportService's discovery and the internal recorders'
     ///     own naming both consume — one constant set, so another family cannot be added on one side
     ///     only (derive-or-delete).
     /// </summary>
     public static readonly IReadOnlyList<string> InternalSeriesPrefixes =
-        [JobMetricPrefix, DrainMetricPrefix, WriteMetricPrefix, SearchQueryMetricPrefix, SearchFusionMetricPrefix, RechunkMetricPrefix, McpMetricPrefix, LogConfigKeys.MetricPrefix, RuntimeMetricPrefix, ProcessIoMetricPrefix];
+        [JobMetricPrefix, DrainMetricPrefix, WriteMetricPrefix, SearchQueryMetricPrefix, SearchFusionMetricPrefix, RechunkMetricPrefix, McpMetricPrefix, LogConfigKeys.MetricPrefix, RuntimeMetricPrefix, ProcessIoMetricPrefix, SchedulerMetricPrefix];
 
     public static int ParseBufferCapacity(string? value) => int.TryParse(value, out var capacity) && capacity > 0 ? capacity : DefaultBufferCapacity;
 
