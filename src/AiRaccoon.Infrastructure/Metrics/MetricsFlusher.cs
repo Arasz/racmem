@@ -26,7 +26,8 @@ public sealed partial class MetricsFlusher(
     ISettingsStore settings,
     TimeProvider timeProvider,
     IOperationTelemetry telemetry,
-    ILogger<MetricsFlusher> logger)
+    ILogger<MetricsFlusher> logger,
+    IRuntimeSampler? sampler = null)
     : BackgroundService
 {
     /// <summary>Span name and `operation` tag of one flush pass.</summary>
@@ -68,8 +69,40 @@ public sealed partial class MetricsFlusher(
         TimerArmed.Increment();
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
+            SampleSafe();
             await FlushOnceAsync(stoppingToken);
             timer.Period = await ReadFlushIntervalSafeAsync(stoppingToken);
+        }
+    }
+
+    /// <summary>
+    ///     A commit makes every other pooled connection rerun the schema pass on its next open, so
+    ///     an idle server must not write on every tick.
+    /// </summary>
+    private static readonly TimeSpan SampleInterval = TimeSpan.FromMinutes(5);
+
+    private long? _sampledAt;
+    private long _reportedLoss;
+
+    /// <summary>A failed sample costs one reading, never the flush.</summary>
+    private void SampleSafe()
+    {
+        if (_sampledAt is { } last && timeProvider.GetElapsedTime(last) < SampleInterval)
+        {
+            return;
+        }
+
+        _sampledAt = timeProvider.GetTimestamp();
+        try
+        {
+            foreach (var measurement in sampler?.Sample() ?? [])
+            {
+                buffer.TryEnqueue(measurement);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.SampleFailed(logger, ex);
         }
     }
 
@@ -111,7 +144,9 @@ public sealed partial class MetricsFlusher(
         var fillAtDrain = buffer.QueuedCount;
         var batch = buffer.DrainAll();
 
-        if (batch.Count > 0)
+        // Runtime samples arrive on every tick, so they alone are not work worth a span.
+        var hasWork = batch.Any(m => !RuntimeMetricsSampler.IsSample(m.Name));
+        if (hasWork)
         {
             // A flush that persisted buffered measurements is always worth reading, unlike an
             // idle one (WP13 span-volume fix, SweepHostedService's precedent): NoteWork only
@@ -142,9 +177,17 @@ public sealed partial class MetricsFlusher(
         // host cancelled writes none at all: the bank is going away with the process, and an
         // intentional shutdown is not a self-instrumentation failure worth a warning about. The
         // abandoned count still stands in the field the next pass reports from.
-        var selfMetricsFailure = batch.Count > 0 && !cancellationToken.IsCancellationRequested
+        // A lost row is reported even when the pass held only samples.
+        var loss = buffer.DroppedCount + abandonedSoFar;
+        var reports = batch.Count > 0 && (hasWork || loss > _reportedLoss) && !cancellationToken.IsCancellationRequested;
+        var selfMetricsFailure = reports
             ? await RecordSelfMetricsAsync(start, batch.Count, fillAtDrain, abandonedSoFar, cancellationToken)
             : null;
+        if (reports && selfMetricsFailure is null)
+        {
+            _reportedLoss = loss;
+        }
+
         Flushes.Increment();
 
         var failure = batchFailure ?? selfMetricsFailure;
@@ -328,6 +371,9 @@ public sealed partial class MetricsFlusher(
         [LoggerMessage(EventId = 970, Level = LogLevel.Warning,
             Message = "Metrics flush failed for {UnwrittenRows} unwritten row(s); those rows are counted in metrics.abandoned and not retried again")]
         public static partial void FlushFailed(ILogger logger, Exception exception, int unwrittenRows);
+
+        [LoggerMessage(EventId = 975, Level = LogLevel.Warning, Message = "Runtime metrics sample failed")]
+        public static partial void SampleFailed(ILogger logger, Exception exception);
 
         [LoggerMessage(EventId = 971, Level = LogLevel.Warning, Message = "Metrics self-instrumentation write failed")]
         public static partial void SelfMetricsWriteFailed(ILogger logger, Exception exception);

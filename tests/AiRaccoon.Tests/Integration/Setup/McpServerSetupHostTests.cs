@@ -8,6 +8,7 @@ using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Setup;
 using AiRaccoon.Setup.Extensions;
 using AiRaccoon.Tests.TestHelpers;
+using AiRaccoon.Infrastructure.Metrics;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.Extensions.DependencyInjection;
@@ -127,6 +128,16 @@ public class McpServerSetupHostTests : IAsyncLifetime
         {
             await host.StopAsync(TestContext.Current.CancellationToken);
         }
+    }
+
+    /// <summary>The flusher takes the sampler as an optional argument, so a lost registration is silent.</summary>
+    [RetryFact]
+    public void HttpHost_RegistersTheRuntimeSampler()
+    {
+        using var lease = LoopbackPort.Reserve();
+        var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
+
+        host.Services.GetService<IRuntimeSampler>().ShouldBeOfType<RuntimeMetricsSampler>();
     }
 
     /// <summary>

@@ -36,6 +36,27 @@ public sealed class MetricsReportServiceTests : IDisposable
 
     public void Dispose() => TestData.DeleteTempRoot(_dataRoot);
 
+    [RetryFact]
+    public async Task GetReportAsync_SelfMetrics_ReturnsTheSampledRuntimeSeries()
+    {
+        using var sampler = new RuntimeMetricsSampler(new FakeTimeProvider(FixedNow), new NoIo());
+        var saved = await _metricsStore.SaveBatchAsync(sampler.Sample(), TestContext.Current.CancellationToken);
+        saved.Failure.ShouldBeNull();
+
+        var report = await _service.GetReportAsync(MetricsConfigKeys.SelfMetricsProjectId, ["query"],
+            TimeSpan.FromHours(1), TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
+
+        foreach (var name in new[] { "dotnet.process.cpu.time", "dotnet.process.memory.working_set", "dotnet.thread_pool.queue.length" })
+        {
+            report.Series.ShouldContain(series => series.Tool == name, name);
+        }
+    }
+
+    private sealed class NoIo : IProcessIoCounters
+    {
+        public ProcessIo? Read() => null;
+    }
+
     private Task SeedAsync(string name, double value, DateTimeOffset recordedAt, string? projectId) =>
         _metricsStore.SaveBatchAsync(
             [new Measurement(name, MeasurementKind.Histogram, value, "ms", recordedAt, projectId)],

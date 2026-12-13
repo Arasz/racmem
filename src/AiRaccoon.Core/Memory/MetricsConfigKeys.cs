@@ -101,13 +101,18 @@ public static class MetricsConfigKeys
     public static readonly IReadOnlyList<string> SelfMetricNames =
         ["metrics.flush.duration_ms", "metrics.flush.batch_size", "metrics.dropped", BufferFillMetricName, AbandonedMetricName];
 
+    /// <summary>Prefixes of the series sampled from the server process.</summary>
+    public const string RuntimeMetricPrefix = "dotnet.";
+
+    public const string ProcessIoMetricPrefix = "process.io.";
+
     /// <summary>
     ///     Every internal-series prefix MetricsReportService's discovery and the internal recorders'
     ///     own naming both consume — one constant set, so another family cannot be added on one side
     ///     only (derive-or-delete).
     /// </summary>
     public static readonly IReadOnlyList<string> InternalSeriesPrefixes =
-        [JobMetricPrefix, DrainMetricPrefix, WriteMetricPrefix, SearchQueryMetricPrefix, SearchFusionMetricPrefix, RechunkMetricPrefix, McpMetricPrefix, LogConfigKeys.MetricPrefix];
+        [JobMetricPrefix, DrainMetricPrefix, WriteMetricPrefix, SearchQueryMetricPrefix, SearchFusionMetricPrefix, RechunkMetricPrefix, McpMetricPrefix, LogConfigKeys.MetricPrefix, RuntimeMetricPrefix, ProcessIoMetricPrefix];
 
     public static int ParseBufferCapacity(string? value) => int.TryParse(value, out var capacity) && capacity > 0 ? capacity : DefaultBufferCapacity;
 
