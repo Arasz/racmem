@@ -59,7 +59,10 @@ public sealed class SourceFileLookupPlanTests : IDisposable
                     cancellationToken: ct)))
             .Select(r => r.Detail).ToList();
 
-        plan.ShouldContain(d => d.Contains("idx_entries_source_file", StringComparison.Ordinal), string.Join(" | ", plan));
+        plan.ShouldContain(
+            d => d.StartsWith("SEARCH ", StringComparison.Ordinal)
+                 && d.Contains("idx_entries_source_file (source_file=?", StringComparison.Ordinal),
+            string.Join(" | ", plan));
         plan.ShouldNotContain(d => d == "SCAN entries", string.Join(" | ", plan));
     }
 
