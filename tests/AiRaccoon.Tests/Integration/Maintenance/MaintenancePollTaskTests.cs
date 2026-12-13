@@ -110,6 +110,29 @@ public sealed class MaintenancePollTaskTests : IAsyncLifetime
         _telemetry.Operations.ShouldBe(["maintenance.poll"]);
     }
 
+    [RetryFact]
+    public async Task TheSpan_CoversTheJobsThatRan()
+    {
+        var openedWhenTheJobRan = 0;
+        _onDemandJob.OnRun = () => openedWhenTheJobRan = _telemetry.Opened;
+        await StartAsync(_onDemandJob);
+
+        await TurnAsync();
+
+        openedWhenTheJobRan.ShouldBe(1);
+    }
+
+    [RetryFact]
+    public async Task AFailedJob_IsRecordedAsAPartialFailure()
+    {
+        _onDemandJob.OnRun = () => throw new InvalidOperationException("boom");
+        await StartAsync(_onDemandJob);
+
+        await TurnAsync();
+
+        _telemetry.PartialFailures.ShouldBe([1]);
+    }
+
     private async Task StartAsync(IMaintenanceJob job)
     {
         var poll = new MaintenancePollTask(_factory, _runner, [job], _telemetry);
@@ -137,7 +160,15 @@ public sealed class MaintenancePollTaskTests : IAsyncLifetime
     {
         public List<string> Operations { get; } = [];
 
-        public IOperationScope Begin(string operation) => new Scope(this, operation);
+        public int Opened { get; private set; }
+
+        public List<int> PartialFailures { get; } = [];
+
+        public IOperationScope Begin(string operation)
+        {
+            Opened++;
+            return new Scope(this, operation);
+        }
 
         private sealed class Scope(RecordingTelemetry owner, string operation) : IOperationScope
         {
@@ -151,7 +182,7 @@ public sealed class MaintenancePollTaskTests : IAsyncLifetime
 
             public void Failed(Exception exception) { }
 
-            public void PartiallyFailed(int failureCount) { }
+            public void PartiallyFailed(int failureCount) => owner.PartialFailures.Add(failureCount);
 
             public void Dispose() { }
         }
@@ -177,6 +208,8 @@ public sealed class MaintenancePollTaskTests : IAsyncLifetime
     {
         private bool _hasWork = true; // due on the very first pass, same as any never-run job
 
+        public Action? OnRun { get; set; }
+
         public int Runs { get; private set; }
 
         public string Name => "on-demand-test-job";
@@ -192,6 +225,7 @@ public sealed class MaintenancePollTaskTests : IAsyncLifetime
 
         public ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
         {
+            OnRun?.Invoke();
             Runs++;
             _hasWork = false; // drained until SimulateNewWorkArriving is called again
             return ValueTask.FromResult(false);

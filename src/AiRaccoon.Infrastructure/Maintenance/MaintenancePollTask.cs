@@ -28,15 +28,20 @@ public sealed class MaintenancePollTask(
 
     public async Task<long> RunAsync(CancellationToken cancellationToken)
     {
+        await telemetry.RunPassCountingFailuresAsync(OperationName, RunPollAsync, cancellationToken);
+        return 0;
+    }
+
+    /// <summary>Returns the number of jobs that failed; only a poll that ran or failed a job is worth a span.</summary>
+    private async Task<int> RunPollAsync(IOperationScope pass, CancellationToken cancellationToken)
+    {
         await using var connection = await factory.OpenBankAsync(cancellationToken);
-        var ran = await runner.TryRunDueAsync(connection, jobs, cancellationToken);
-        if (ran.Any(job => job.Ran || job.Error is not null))
+        var outcomes = await runner.TryRunDueAsync(connection, jobs, cancellationToken);
+        if (outcomes.Any(job => job.Ran || job.Error is not null))
         {
-            using var turn = telemetry.Begin(OperationName);
-            turn.NoteWork();
-            turn.Succeeded();
+            pass.NoteWork();
         }
 
-        return 0;
+        return outcomes.Count(job => job.Error is not null);
     }
 }
