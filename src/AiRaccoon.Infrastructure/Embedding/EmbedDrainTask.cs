@@ -2,37 +2,19 @@ using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Maintenance;
+using AiRaccoon.Infrastructure.Scheduling;
 using AiRaccoon.Infrastructure.Sqlite;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace AiRaccoon.Infrastructure.Embedding;
 
 /// <summary>
-///     The embed topic's single consumer (docs/work/records/indexed/2026-08-22-post-delta-3-plan.md WP11-B2, owner
-///     ruling G17): one reader on one <see cref="IEventPump{T}" />, so the ONNX inference pool has
-///     exactly one caller in the process regardless of how many producers signal it —
-///     <see cref="PendingEmbedJob" />, <see cref="CodeReindexJob" />, a watch digest, or a directory
-///     ingest. No lease, no <c>'embedding'</c> state, no semaphore: a single reader is single-file
-///     by construction.
-///     <para>
-///         Loop: wait for a signal, take exactly one queued request (releasing its coalesce key so a
-///         signal arriving mid-drain queues its own fresh pass), open a connection, drain up to the
-///         bank's <see cref="BankMaintenanceConfigKeys.EmbedRowsPerRunGlobal" /> rows for that
-///         corpus (WP11-C; default 128, range 64..4096, re-read on every pass). A pass that consumes the full row
-///         budget re-signals its own corpus (WP1, docs/work/records/indexed/2026-08-23-post-delta-4-plan.md) so the
-///         next pass runs immediately instead of waiting out the 15s on-demand poll — a full budget
-///         is real progress (<c>EmbedPendingBatchAsync</c> counts only rows whose UPDATE landed), so
-///         the re-signal cannot spin once the backlog is actually exhausted. A partial pass does not
-///         re-signal.
-///     </para>
-///     <para>
-///         The channel is a wake-up, not the record: <c>embed_state = 'pending'</c> (ADR-0076) is
-///         the durable outbox, so a signal dropped because the pump is full costs at most one poll
-///         interval of latency and zero rows.
-///     </para>
+///     The embed topic's only consumer, run by the background scheduler when a producer signals the pump,
+///     so the ONNX inference pool has one caller. Each pass drains up to
+///     <see cref="BankMaintenanceConfigKeys.EmbedRowsPerRunGlobal" /> rows of one corpus. The pump is a
+///     wake-up, not the record: <c>embed_state = 'pending'</c> is (ADR-0076).
 /// </summary>
-public sealed class EmbedDrainService(
+public sealed class EmbedDrainTask(
     IEventPump<EmbedDrainRequest> pump,
     ISqliteConnectionFactory factory,
     IEntryEmbedder entryEmbedder,
@@ -41,8 +23,8 @@ public sealed class EmbedDrainService(
     EmbedDrainReporter reporter,
     TimeProvider timeProvider,
     IOperationTelemetry telemetry,
-    ILogger<EmbedDrainService> logger)
-    : BackgroundService
+    ILogger<EmbedDrainTask> logger)
+    : ISignalledTask
 {
     /// <summary>The topic's fixed channel bound — see <see cref="PumpTopic.Ceiling" />. Item space is 2 (<see cref="EmbedCorpus" />); 8 is slack, not a queue.</summary>
     internal const int PumpCeiling = 8;
@@ -62,50 +44,44 @@ public sealed class EmbedDrainService(
     /// </summary>
     internal TickSignal Drains { get; } = new();
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    public string Name => OperationName;
+
+    public int Order => 2;
+
+    public TimeSpan ExpectedDuration => TimeSpan.FromMinutes(10);
+
+    /// <summary>A signal runs the drain; the interval is only a backstop, and the maintenance poll signals too.</summary>
+    public ValueTask<TimeSpan> ReadIntervalAsync(CancellationToken cancellationToken) => new(TimeSpan.FromHours(1));
+
+    public Task WaitForWorkAsync(CancellationToken cancellationToken) => pump.WaitForItemAsync(cancellationToken);
+
+    /// <summary>
+    ///     Takes one queued request and drains it. Returns 0: a pass that used its whole row budget signals
+    ///     its corpus again, which runs it again.
+    /// </summary>
+    public async Task<long> RunAsync(CancellationToken cancellationToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        // Taking the request releases its coalesce key, so a signal during the drain queues a new pass.
+        var taken = pump.DrainUpTo(1);
+        if (taken.Count == 0)
         {
-            try
-            {
-                await pump.WaitForItemAsync(stoppingToken);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-
-            // Exactly one item: a signal is a wake-up for the WHOLE topic, and the coalesce key is
-            // released here (EventPump<T>.DrainUpTo), not at completion — a change landing mid-drain
-            // queues its own fresh pass instead of folding into rows this pass already read.
-            var taken = pump.DrainUpTo(1);
-            if (taken.Count == 0)
-            {
-                // Single reader: nothing else can have taken it first. Only reachable if the
-                // channel reported readable and then had nothing — logged so a real occurrence is
-                // visible rather than silently swallowed.
-                reporter.SkippedCoalesced(logger);
-                Drains.Increment();
-                continue;
-            }
-
-            try
-            {
-                await DrainOnceAsync(taken[0], stoppingToken);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                reporter.PassFailed(logger, taken[0].Corpus, ex);
-            }
-            finally
-            {
-                Drains.Increment();
-            }
+            return 0;
         }
+
+        try
+        {
+            await DrainOnceAsync(taken[0], cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            reporter.PassFailed(logger, taken[0].Corpus, ex);
+        }
+        finally
+        {
+            Drains.Increment();
+        }
+
+        return 0;
     }
 
     /// <summary>One drain pass for one request: open a connection, drain up to the configured rows-per-run for its corpus. Test seam.</summary>

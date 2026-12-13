@@ -21,7 +21,7 @@ namespace AiRaccoon.Tests.Integration.Maintenance;
 ///     never waiting for the heavy pass's own (default 60-minute) cadence.
 ///     <para>
 ///         WP11-B2: <see cref="PendingEmbedJob.RunAsync" /> no longer embeds — it signals the embed
-///         topic's single consumer (<see cref="EmbedDrainService" />). The rows-per-run bound and
+///         topic's single consumer (<see cref="EmbedDrainTask" />). The rows-per-run bound and
 ///         the actual pending-&gt;embedded transition are that consumer's own tests now
 ///         (EmbedDrainServiceTests); this file keeps only what <see cref="PendingEmbedJob" /> itself
 ///         still owns: due-ness and the enqueue.

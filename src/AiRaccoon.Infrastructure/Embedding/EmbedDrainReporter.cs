@@ -6,7 +6,7 @@ namespace AiRaccoon.Infrastructure.Embedding;
 
 /// <summary>
 ///     The embed drain's one log + metric surface. Both drainers report through this:
-///     EmbedDrainService's bounded pump pass and EntryEmbedder's lease-held migration drain.
+///     EmbedDrainTask's bounded pump pass and EntryEmbedder's lease-held migration drain.
 /// </summary>
 public sealed partial class EmbedDrainReporter(IMeasurementRecorder measurements, TimeProvider timeProvider)
 {
@@ -68,7 +68,7 @@ public sealed partial class EmbedDrainReporter(IMeasurementRecorder measurements
     }
 
     /// <summary>
-    ///     1002-1007 moved VERBATIM from EmbedDrainService — same ids, same levels, same
+    ///     1002-1007 moved VERBATIM from EmbedDrainTask — same ids, same levels, same
     ///     templates. The whole block moves because splitting it would leave two overlapping
     ///     owners, which EventIdBlocks_DoNotInterleaveBetweenOwners forbids (LANE P4).
     /// </summary>

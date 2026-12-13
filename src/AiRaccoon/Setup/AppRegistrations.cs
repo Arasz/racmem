@@ -85,7 +85,7 @@ internal static partial class AppRegistrations
             // service that may still log, and the metrics sink after the log sink's loss count.
             services.RegisterMetricsServices();
             services.RegisterLogServices();
-            services.RegisterEmbedDrainServices();
+            services.RegisterEmbedDrainTasks();
             services.RegisterPromotionQueue();
             services.RegisterWatchServices();
             services.RegisterSyncServices();
@@ -231,7 +231,7 @@ internal static partial class AppRegistrations
         ///     <see cref="SqliteMemoryStore" />) needs it wherever <see cref="RegisterCoreMemoryServices" />
         ///     runs, including the narrower CLI graph that never registers this hosted service.
         /// </summary>
-        private void RegisterEmbedDrainServices() => services.AddHostedService<EmbedDrainService>();
+        private void RegisterEmbedDrainTasks() => services.AddSingleton<IBackgroundTask, EmbedDrainTask>();
 
         /// <summary>
         ///     The capped buffer and its best-effort recorder alone (WP11): every graph that
@@ -280,7 +280,7 @@ internal static partial class AppRegistrations
 
         /// <summary>
         ///     Also registers the embed topic's <see cref="IEventPump{T}" /> singleton (see
-        ///     <see cref="RegisterEmbedDrainServices" />) — every caller of
+        ///     <see cref="RegisterEmbedDrainTasks" />) — every caller of
         ///     <see cref="RegisterCoreMemoryServices" /> constructs <see cref="FileIngestor" /> and
         ///     <see cref="SqliteMemoryStore" />, both of which require it whether or not this
         ///     process also runs the hosted drain consumer.
@@ -289,7 +289,7 @@ internal static partial class AppRegistrations
         {
             services.AddSingleton<IEventPump<EmbedDrainRequest>>(static _ =>
                 new EventPump<EmbedDrainRequest>(
-                    new PumpTopic(EmbedDrainService.PumpCeiling, EmbedDrainService.PumpCapacity, true)));
+                    new PumpTopic(EmbedDrainTask.PumpCeiling, EmbedDrainTask.PumpCapacity, true)));
             services.AddSingleton<O200kTokenizer>();
             services.AddSingleton<TokenCount>(static sp => sp.GetRequiredService<O200kTokenizer>().CountTokens);
             services.AddRequiredSingleton<IMarkdownChunker, MarkdownChunker>();

@@ -120,3 +120,15 @@ Feature: One scheduler runs the server's background work
 
   @deferred
   Scenario: CPU use during a mass edit is capped
+
+  Rule: Work that arrives wakes the scheduler
+
+    Scenario: A write is embedded without waiting for the clock
+      Given an idle scheduler
+      When a write signals the embed drain
+      Then the drain runs at once
+
+    Scenario: A signal arrives while the drain runs
+      Given the drain is running
+      When a write signals the embed drain
+      Then exactly one more drain run follows

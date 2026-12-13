@@ -21,7 +21,7 @@ public sealed class WatchDigestExecutorTests
     private static WatchDigestExecutor Executor(WatchTestStack stack) => stack.Executor;
 
     /// <summary>E6: the digest never embeds itself — it leaves the row pending and signals the
-    /// embed topic's single consumer (EmbedDrainService) exactly once.</summary>
+    /// embed topic's single consumer (EmbedDrainTask) exactly once.</summary>
     [Fact]
     public async Task Digest_LeavesRowsPending_AndSignalsTheDrain()
     {

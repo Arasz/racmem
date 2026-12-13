@@ -3,6 +3,7 @@
   "notesRef": ".ai-badger/status-notes.json",
   "historyRef": ".ai-badger/status-history.json",
   "completedTasks": [
+    {"id": "air-maintenance-poll-onto-scheduler", "title": "The 15 s maintenance poll runs on the scheduler and never waits behind a running pass; slice 4 on feature/execution-scheduler", "pr": 1043, "finished": "2026-12-13"},
     {"id": "air-extraction-pass-onto-scheduler", "title": "Extraction runs on the background scheduler after sweep; slice 3 on feature/execution-scheduler. Open: build-slow hung intermittently, cause unknown", "pr": 1042, "finished": "2026-12-13"},
     {"id": "air-maintenance-jobs-single-flight", "title": "One maintenance pass runs at a time, so the poll and the heavy pass cannot run a job twice; slice 2 on feature/execution-scheduler", "pr": 1041, "finished": "2026-12-13"},
     {"id": "air-execution-scheduler-core-and-sweep", "title": "BackgroundScheduler and IBackgroundTask, sweep first; 6.1.0, ADR-0173; slice 1 on feature/execution-scheduler", "pr": 1040, "finished": "2026-12-13"},
