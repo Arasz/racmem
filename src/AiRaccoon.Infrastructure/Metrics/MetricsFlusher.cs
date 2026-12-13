@@ -75,9 +75,24 @@ public sealed partial class MetricsFlusher(
         }
     }
 
+    /// <summary>
+    ///     A commit makes every other pooled connection rerun the schema pass on its next open, so
+    ///     an idle server must not write on every tick.
+    /// </summary>
+    private static readonly TimeSpan SampleInterval = TimeSpan.FromMinutes(5);
+
+    private long? _sampledAt;
+    private long _reportedLoss;
+
     /// <summary>A failed sample costs one reading, never the flush.</summary>
     private void SampleSafe()
     {
+        if (_sampledAt is { } last && timeProvider.GetElapsedTime(last) < SampleInterval)
+        {
+            return;
+        }
+
+        _sampledAt = timeProvider.GetTimestamp();
         try
         {
             foreach (var measurement in sampler?.Sample() ?? [])
@@ -162,9 +177,17 @@ public sealed partial class MetricsFlusher(
         // host cancelled writes none at all: the bank is going away with the process, and an
         // intentional shutdown is not a self-instrumentation failure worth a warning about. The
         // abandoned count still stands in the field the next pass reports from.
-        var selfMetricsFailure = hasWork && !cancellationToken.IsCancellationRequested
+        // A lost row is reported even when the pass held only samples.
+        var loss = buffer.DroppedCount + abandonedSoFar;
+        var reports = batch.Count > 0 && (hasWork || loss > _reportedLoss) && !cancellationToken.IsCancellationRequested;
+        var selfMetricsFailure = reports
             ? await RecordSelfMetricsAsync(start, batch.Count, fillAtDrain, abandonedSoFar, cancellationToken)
             : null;
+        if (reports && selfMetricsFailure is null)
+        {
+            _reportedLoss = loss;
+        }
+
         Flushes.Increment();
 
         var failure = batchFailure ?? selfMetricsFailure;

@@ -72,7 +72,7 @@ A few things worth knowing before reading a report:
   for that project in the window, unlike the fixed tool/phase list above.
   - `dotnet.process.cpu.time`, `dotnet.process.memory.working_set`, `dotnet.gc.heap.total_allocated`,
     `dotnet.gc.pause.time` and `dotnet.thread_pool.queue.length`, read from the built-in
-    `System.Runtime` meter once per flush tick and stored under `__self_metrics__`. CPU time, allocated
+    `System.Runtime` meter every 5 minutes and stored under `__self_metrics__`. CPU time, allocated
     bytes and pause time are totals since the server started. On Windows also
     `process.io.read_bytes`, `read_operations`, `write_bytes` and `write_operations`, which count reads
     that the file cache served.

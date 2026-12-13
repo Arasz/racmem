@@ -60,6 +60,43 @@ public sealed class RuntimeMetricsSamplerTests
     }
 
     [Fact]
+    public void Sample_Twice_DoesNotAddTheFirstReadingToTheSecond()
+    {
+        using var sampler = new RuntimeMetricsSampler(new FakeTimeProvider(Now), new FakeIoCounters(null));
+        sampler.Sample();
+
+        var cpu = Value(sampler.Sample(), "dotnet.process.cpu.time");
+
+        cpu.ShouldBeLessThanOrEqualTo(Environment.CpuUsage.TotalTime.TotalSeconds);
+    }
+
+    [Fact]
+    public void Sample_KeepsTheUnitOfEachInstrument()
+    {
+        using var sampler = new RuntimeMetricsSampler(new FakeTimeProvider(Now), new FakeIoCounters(null));
+
+        var samples = sampler.Sample();
+
+        samples.Single(s => s.Name == "dotnet.process.cpu.time").Unit.ShouldBe("s");
+        samples.Single(s => s.Name == "dotnet.process.memory.working_set").Unit.ShouldBe("By");
+    }
+
+    [Fact]
+    public void ProcessIoCounters_AreReadOnlyOnWindows()
+    {
+        var io = new ProcessIoCounters().Read();
+
+        if (OperatingSystem.IsWindows())
+        {
+            io.ShouldNotBeNull().ReadBytes.ShouldBeGreaterThan(0UL);
+        }
+        else
+        {
+            io.ShouldBeNull();
+        }
+    }
+
+    [Fact]
     public void EverySampledName_IsFoundByThePerformanceReport()
     {
         using var sampler = new RuntimeMetricsSampler(new FakeTimeProvider(Now),

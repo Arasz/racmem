@@ -12,7 +12,7 @@ history ([plan](../work/records/wip/2026-12-13-background-scheduler-plan.md)).
 
 ## Decision
 
-On each metrics flush tick the server reads five `System.Runtime` instruments with a `MeterListener` and
+Every 5 minutes, on a metrics flush tick, the server reads five `System.Runtime` instruments with a `MeterListener` and
 saves them through the existing measurement buffer, under `__self_metrics__`. On Windows it adds the
 `GetProcessIoCounters` totals, because .NET has no built-in instrument for process I/O.
 
@@ -22,10 +22,12 @@ saves them through the existing measurement buffer, under `__self_metrics__`. On
 
 ## Consequences
 
-- About 5 rows each 30 s (9 on Windows), so about 14,000 to 26,000 rows a day. The retention job removes rows
-  older than `metrics.retention-days` (default 28) for every project id, and cloud sync does not carry the
-  `metrics` table.
-- An idle server now commits one small transaction each flush interval, over a pooled connection, where it
-  wrote nothing before. A longer flush interval lowers both the rate and the sample count.
-- Counters are totals since start, so a rate needs two rows.
+- About 5 rows every 5 minutes (9 on Windows), so about 1,400 to 2,600 rows a day. The retention job removes
+  rows older than `metrics.retention-days` (default 28) for every project id, and cloud sync does not carry
+  the `metrics` table.
+- The interval is 5 minutes and not the 30 s flush interval because a commit moves `data_version`, and every
+  other pooled connection then runs the full schema pass at its next open. The idle write would add load to
+  the server it is meant to diagnose.
+- Counters are totals since start, so a rate needs two rows. The report's percentiles over a total do not
+  describe a rate.
 - An idle flush that holds only samples records no `metrics.flush` span.

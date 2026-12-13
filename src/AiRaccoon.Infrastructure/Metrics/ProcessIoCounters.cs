@@ -19,7 +19,7 @@ public sealed class ProcessIoCounters : IProcessIoCounters
             : null;
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern bool GetProcessIoCounters(SafeHandle process, out IoCounters counters);
 

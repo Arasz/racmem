@@ -130,11 +130,7 @@ public class McpServerSetupHostTests : IAsyncLifetime
         }
     }
 
-    /// <summary>
-    ///     The long-lived inversion (P2/ADR-0020): the sole host is always long-lived, so the
-    ///     extraction loop is always registered — the deleted StdioOnlyHost_DoesNotRegister test
-    ///     asserted the opposite for a host shape that no longer exists.
-    /// </summary>
+    /// <summary>The flusher takes the sampler as an optional argument, so a lost registration is silent.</summary>
     [RetryFact]
     public void HttpHost_RegistersTheRuntimeSampler()
     {
