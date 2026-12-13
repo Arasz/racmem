@@ -62,4 +62,20 @@ public sealed class SourceFileLookupPlanTests : IDisposable
         plan.ShouldContain(d => d.Contains("idx_entries_source_file", StringComparison.Ordinal), string.Join(" | ", plan));
         plan.ShouldNotContain(d => d == "SCAN entries", string.Join(" | ", plan));
     }
+
+    [RetryFact]
+    public async Task EnsureAsync_OnACurrentBankStampedByAnOlderSchema_AddsTheSourceFileIndex()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await _factory.OpenBankAsync(ct);
+        await connection.ExecuteAsync(new CommandDefinition(
+            "DROP INDEX idx_entries_source_file; PRAGMA application_id = 1", cancellationToken: ct));
+
+        await MemorySchema.EnsureAsync(connection, ct);
+
+        (await connection.ExecuteScalarAsync<long>(new CommandDefinition(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_entries_source_file'",
+                cancellationToken: ct)))
+            .ShouldBe(1);
+    }
 }

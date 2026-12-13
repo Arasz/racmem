@@ -83,6 +83,10 @@ public sealed class SqliteMemoryStoreSchemaTests : IDisposable
             "SELECT count(*) FROM pragma_table_info('entries') WHERE name = 'section'");
         hasSection.ShouldBe(1, "the legacy bank must gain the section column on open");
 
+        var hasIndex = await connection.ExecuteScalarAsync<long>(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_entries_source_file'");
+        hasIndex.ShouldBe(1, "the legacy bank must gain the source_file index with the column");
+
         var ftsSql = await connection.ExecuteScalarAsync<string?>(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'entries_fts'");
         ftsSql.ShouldNotBeNull();

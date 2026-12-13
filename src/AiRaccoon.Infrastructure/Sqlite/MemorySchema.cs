@@ -2572,8 +2572,6 @@ internal static class MemorySchema
                     cancellationToken: cancellationToken));
         }
 
-        await EnsureSourceFileIndexAsync(connection, cancellationToken);
-
         if (!columns.Contains("section"))
         {
             await connection.ExecuteAsync(
