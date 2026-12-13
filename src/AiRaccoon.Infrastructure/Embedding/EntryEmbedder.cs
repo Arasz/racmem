@@ -311,17 +311,17 @@ public sealed partial class EntryEmbedder(
     ///     <see cref="DrainMigrationAsync" />'s own loop) — a single bounded batch rather than a full
     ///     drain, for <see cref="PendingEmbedJob" />'s on-demand sweep. A bank with no engine drains nothing.
     /// </summary>
-    public async Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
+    public async Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(await connection.ReadSettingAsync(EmbeddingSettingsKeys.Provider, cancellationToken)))
         {
-            return 0;
+            return default;
         }
 
         var batch = (await connection.QueryAsync<EmbedRow>(Def(MemorySql.SelectAllPendingForEmbed,
             new { limit }, cancellationToken))).ToList();
-        return await EmbedAsync(connection, batch, cancellationToken);
+        return new EmbedBatch(batch.Count, await EmbedAsync(connection, batch, cancellationToken));
     }
 
     /// <summary>Embeds a query string, or null when the bank has no engine — search degrades rather than failing.</summary>

@@ -68,7 +68,7 @@ internal static class SearchTimingsHarness
             CancellationToken cancellationToken) =>
             throw new NotSupportedException("Not exercised by SearchAsync.");
 
-        public Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
+        public Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
             CancellationToken cancellationToken) =>
             throw new NotSupportedException("Not exercised by SearchAsync.");
 

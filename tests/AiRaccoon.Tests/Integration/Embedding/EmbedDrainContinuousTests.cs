@@ -73,6 +73,28 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         serviceScheduler.ExecuteTask!.IsFaulted.ShouldBeFalse("a per-pass exception must never fault the hosted service");
     }
 
+    /// <summary>A failed row leaves a full batch one short; the backlog behind it must not wait for the next poll.</summary>
+    [RetryFact]
+    public async Task AFullBatchWithOneFailedRow_StillReSignals()
+    {
+        var pump = TestData.NewEmbedDrainPump();
+        var code = new SequencedCodeEmbedder(BankMaintenanceConfigKeys.DefaultEmbedRowsPerRun, 2)
+        {
+            FailedPerBatch = 1
+        };
+        var service = NewService(pump, code);
+
+        using var cts = new CancellationTokenSource();
+        var serviceScheduler = TestData.ScheduleAlone(service);
+        await serviceScheduler.StartAsync(cts.Token);
+        pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Code)).ShouldBeTrue();
+
+        (await service.Drains.WaitAsync(2, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue(
+            "a batch that read a full row budget must queue the next one, whatever failed in it");
+
+        await serviceScheduler.StopAsync(TestContext.Current.CancellationToken);
+    }
+
     /// <summary>A pass that returns fewer rows than the budget must not re-signal — the backlog is
     /// exhausted, so a further signal would just spin on an empty corpus.</summary>
     [RetryFact]
@@ -158,12 +180,15 @@ public sealed class EmbedDrainContinuousTests : IDisposable
     /// what this fake chose to return.</summary>
     private sealed class SequencedCodeEmbedder(params int[] rowsSequence) : ICodeEmbedder
     {
+        /// <summary>Rows of each batch that are read but not embedded.</summary>
+        public int FailedPerBatch { get; init; }
+
         private readonly Lock _gate = new();
         private int _next;
 
         public List<int> Calls { get; } = [];
 
-        public Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit, CancellationToken cancellationToken)
+        public Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit, CancellationToken cancellationToken)
         {
             int rows;
             lock (_gate)
@@ -173,7 +198,7 @@ public sealed class EmbedDrainContinuousTests : IDisposable
                 Calls.Add(limit);
             }
 
-            return Task.FromResult(rows);
+            return Task.FromResult(new EmbedBatch(rows, Math.Max(0, rows - FailedPerBatch)));
         }
 
         public Task<QueryVector> EmbedQueryAsync(SqliteConnection connection, string query,
@@ -198,20 +223,20 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         private readonly Lock _gate = new();
         private bool _enqueued;
 
-        public Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit, CancellationToken cancellationToken)
+        public Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit, CancellationToken cancellationToken)
         {
             lock (_gate)
             {
                 if (_enqueued)
                 {
-                    return Task.FromResult(0);
+                    return Task.FromResult(new EmbedBatch(0, 0));
                 }
 
                 _enqueued = true;
             }
 
             pump.TryEnqueue(request);
-            return Task.FromResult(rowsPerRun);
+            return Task.FromResult(new EmbedBatch(rowsPerRun, rowsPerRun));
         }
 
         public Task<QueryVector> EmbedQueryAsync(SqliteConnection connection, string query,
@@ -229,7 +254,7 @@ public sealed class EmbedDrainContinuousTests : IDisposable
 
     private sealed class NoOpEntryEmbedder : IEntryEmbedder
     {
-        public Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit, CancellationToken cancellationToken) =>
+        public Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
         public Task<EmbeddingConfig> StartMigrationAsync(SqliteConnection connection, string provider, string? model,

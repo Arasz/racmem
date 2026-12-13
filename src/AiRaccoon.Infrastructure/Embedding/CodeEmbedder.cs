@@ -49,13 +49,13 @@ public sealed partial class CodeEmbedder(
         }
     }
 
-    public async Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
+    public async Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
         CancellationToken cancellationToken)
     {
         var codeModel = await ReadCodeModelAsync(connection, cancellationToken);
         if (string.IsNullOrWhiteSpace(codeModel))
         {
-            return 0;
+            return default;
         }
 
         // S1: captured once, before generation begins — the same window a concurrent activation
@@ -68,7 +68,7 @@ public sealed partial class CodeEmbedder(
             MemorySql.SelectAllPendingCodeForEmbed, new { limit }, cancellationToken: cancellationToken))).ToList();
         if (rows.Count == 0)
         {
-            return 0;
+            return default;
         }
 
         var settings = SettingsFor(codeModel);
@@ -92,7 +92,7 @@ public sealed partial class CodeEmbedder(
             embedded += await EmbedSliceAsync(connection, generator, slice, engine, cancellationToken);
         }
 
-        return embedded;
+        return new EmbedBatch(rows.Count, embedded);
     }
 
     public async Task<bool> ReconcileFingerprintAsync(SqliteConnection connection, CancellationToken cancellationToken)

@@ -64,7 +64,7 @@ public sealed class EntryEmbedderAffectedRowCountTests : IDisposable
 
         var affected = await embedder.EmbedPendingBatchAsync(connection, 3, ct);
 
-        affected.ShouldBe(2, "the vanished row's UPDATE affected zero rows and must not be counted");
+        affected.Embedded.ShouldBe(2, "the vanished row's UPDATE affected zero rows and must not be counted");
     }
 
     /// <summary>Deletes one target row the first time the generator runs — the window between the

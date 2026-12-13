@@ -143,8 +143,8 @@ public sealed class EmbedDrainMetricsTests : IDisposable
     {
         public int RowsToReturn { get; set; }
 
-        public Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
-            CancellationToken cancellationToken) => Task.FromResult(RowsToReturn);
+        public Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
+            CancellationToken cancellationToken) => Task.FromResult(new EmbedBatch(RowsToReturn, RowsToReturn));
 
         public Task<EmbeddingConfig> StartMigrationAsync(SqliteConnection connection, string provider, string? model,
             string? baseUrl, DateTimeOffset now, CancellationToken cancellationToken) =>
@@ -175,8 +175,8 @@ public sealed class EmbedDrainMetricsTests : IDisposable
     {
         public int RowsToReturn { get; set; }
 
-        public Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
-            CancellationToken cancellationToken) => Task.FromResult(RowsToReturn);
+        public Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
+            CancellationToken cancellationToken) => Task.FromResult(new EmbedBatch(RowsToReturn, RowsToReturn));
 
         public Task<QueryVector> EmbedQueryAsync(SqliteConnection connection, string query,
             CancellationToken cancellationToken) => throw new NotSupportedException();

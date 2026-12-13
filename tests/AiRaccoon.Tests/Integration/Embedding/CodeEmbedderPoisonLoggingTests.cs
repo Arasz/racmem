@@ -94,7 +94,7 @@ public sealed class CodeEmbedderPoisonLoggingTests : IAsyncLifetime
 
         var processed = await embedder.EmbedPendingBatchAsync(connection, 32, TestContext.Current.CancellationToken);
 
-        processed.ShouldBe(1);
+        processed.Embedded.ShouldBe(1);
         logger.Collector.GetSnapshot().ShouldNotContain(r => r.Level >= LogLevel.Warning,
             "a healthy drain must stay silent, or the signal is worth nothing");
     }

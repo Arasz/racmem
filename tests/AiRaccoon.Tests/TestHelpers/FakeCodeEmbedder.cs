@@ -26,8 +26,8 @@ public sealed class FakeCodeEmbedder : ICodeEmbedder
         return Task.FromResult(QueryVectorToReturn);
     }
 
-    public Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
-        CancellationToken cancellationToken) => Task.FromResult(0);
+    public Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
+        CancellationToken cancellationToken) => Task.FromResult(new EmbedBatch(0, 0));
 
     public Task<bool> HasPendingWorkAsync(SqliteConnection connection, CancellationToken cancellationToken) =>
         Task.FromResult(false);

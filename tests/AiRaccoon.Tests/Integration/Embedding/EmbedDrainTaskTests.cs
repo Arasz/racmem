@@ -325,7 +325,7 @@ public sealed class EmbedDrainServiceTests : IDisposable
 
         private bool _thrown;
 
-        public async Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
+        public async Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
             CancellationToken cancellationToken)
         {
             using var scope = probe?.Enter();
@@ -345,7 +345,7 @@ public sealed class EmbedDrainServiceTests : IDisposable
                 await Gate();
             }
 
-            return RowsToReturn;
+            return new EmbedBatch(RowsToReturn, RowsToReturn);
         }
 
         public Task<EmbeddingConfig> StartMigrationAsync(SqliteConnection connection, string provider, string? model,
@@ -381,7 +381,7 @@ public sealed class EmbedDrainServiceTests : IDisposable
 
         public Func<Task>? Gate { get; set; }
 
-        public async Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
+        public async Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
             CancellationToken cancellationToken)
         {
             using var scope = probe?.Enter();
@@ -395,7 +395,7 @@ public sealed class EmbedDrainServiceTests : IDisposable
                 await Gate();
             }
 
-            return RowsToReturn;
+            return new EmbedBatch(RowsToReturn, RowsToReturn);
         }
 
         public Task<QueryVector> EmbedQueryAsync(SqliteConnection connection, string query,
