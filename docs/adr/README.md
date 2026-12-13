@@ -206,6 +206,7 @@ has every name; the records keep theirs, because a record is frozen.
 | [0169 — A lost watcher is retried three times, then the watch is removed](0169-a-lost-watcher-is-retried-three-times-then-removed.md) | A missing path, failed start or watcher error reports `Retrying`; 3 retries 5 minutes apart, then the registration is removed with a warning. Ships 6.0.6 | — |
 | [0170 — The pending-row polls name their index](0170-the-pending-row-polls-name-their-index.md) | The two 15 s pending-row checks use `INDEXED BY` on the `embed_state` index, because after `ANALYZE` the planner scanned the whole table. Ships 6.0.7 | — |
 | [0171 — The source-file lookup has its own index](0171-the-source-file-lookup-has-its-own-index.md) | A partial index on `entries(source_file)` replaces a full scan on every digest and memory write. Ships 6.0.8 | — |
+| [0172 — The server persists its own runtime metrics](0172-the-server-persists-its-own-runtime-metrics.md) | CPU time, memory, GC, thread pool and, on Windows, process I/O go into the bank each flush tick. Ships 6.0.9 | — |
 
 ## Numbers never used
 

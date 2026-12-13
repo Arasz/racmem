@@ -3,6 +3,7 @@
   "notesRef": ".ai-badger/status-notes.json",
   "historyRef": ".ai-badger/status-history.json",
   "completedTasks": [
+    {"id": "air-entries-source-file-index-seek", "title": "Partial index on entries(source_file): per-file lookups seek instead of scanning; 6.0.8, ADR-0171. The index is created outside the schema script because the oldest banks lack the column", "pr": 1038, "finished": "2026-12-13"},
 {"id": "airaccoon-watch-status-recovery-retry-remove", "title": "A watch with no watcher reports Retrying, is retried 3 times 5 minutes apart, then removed with a warning (event 326); 6.0.6, ADR-0169. Open choice: entries of a lost path are still deleted on the first scan", "pr": 1035, "finished": "2026-12-12"},
     {
       "id": "air-console-default-warning-level",

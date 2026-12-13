@@ -255,6 +255,8 @@ internal static partial class AppRegistrations
         private void RegisterMetricsServices()
         {
             services.AddRequiredSingleton<IMetricsStore, SqliteMetricsStore>();
+            services.AddRequiredSingleton<IProcessIoCounters, ProcessIoCounters>();
+            services.AddRequiredSingleton<IRuntimeSampler, RuntimeMetricsSampler>();
             services.AddHostedService<MetricsFlusher>();
             services.AddRequiredSingleton<IMetricsReportService, MetricsReportService>();
         }

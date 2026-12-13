@@ -8,6 +8,7 @@ using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Setup;
 using AiRaccoon.Setup.Extensions;
 using AiRaccoon.Tests.TestHelpers;
+using AiRaccoon.Infrastructure.Metrics;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.Extensions.DependencyInjection;
@@ -127,6 +128,20 @@ public class McpServerSetupHostTests : IAsyncLifetime
         {
             await host.StopAsync(TestContext.Current.CancellationToken);
         }
+    }
+
+    /// <summary>
+    ///     The long-lived inversion (P2/ADR-0020): the sole host is always long-lived, so the
+    ///     extraction loop is always registered — the deleted StdioOnlyHost_DoesNotRegister test
+    ///     asserted the opposite for a host shape that no longer exists.
+    /// </summary>
+    [RetryFact]
+    public void HttpHost_RegistersTheRuntimeSampler_TheFlusherTakesOptionally()
+    {
+        using var lease = LoopbackPort.Reserve();
+        var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
+
+        host.Services.GetService<IRuntimeSampler>().ShouldBeOfType<RuntimeMetricsSampler>();
     }
 
     /// <summary>

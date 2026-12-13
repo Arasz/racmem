@@ -11,6 +11,7 @@ What's new list.
 
 Newest first; add each release's line in the same PR that adds its file.
 
+- [6.0.9 — the server records its own CPU, memory and I/O](6.0.9-the-server-records-its-cpu-memory-and-io.md)
 - [6.0.8 — a source-file lookup stops scanning the bank](6.0.8-a-source-file-lookup-stops-scanning-the-bank.md)
 - [6.0.7 — an idle server stops reading the whole bank](6.0.7-idle-polls-stop-scanning-the-bank.md)
 - [6.0.6 — a lost watcher is reported, retried and then removed](6.0.6-a-lost-watcher-is-reported-and-retried.md)
