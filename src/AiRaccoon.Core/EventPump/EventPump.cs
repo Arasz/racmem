@@ -63,12 +63,33 @@ public sealed class EventPump<T>(PumpTopic topic) : IEventPump<T>
         var batch = new List<T>(Math.Min(budget, 16));
         while (batch.Count < budget && _channel.Reader.TryRead(out var item))
         {
+            // A discarded item stays in the channel; without its key it is skipped.
+            if (_coalesce && !TryReleaseCoalesceKey(item))
+            {
+                continue;
+            }
+
             Interlocked.Decrement(ref _queued);
-            ReleaseCoalesceKey(item);
             batch.Add(item);
         }
 
         return batch;
+    }
+
+    public void Discard(T item)
+    {
+        if (!_coalesce)
+        {
+            return;
+        }
+
+        lock (_coalesceGate)
+        {
+            if (_inFlight.Remove(item))
+            {
+                Interlocked.Decrement(ref _queued);
+            }
+        }
     }
 
     public async Task WaitForItemAsync(CancellationToken cancellationToken) => await _channel.Reader.WaitToReadAsync(cancellationToken);
@@ -80,6 +101,14 @@ public sealed class EventPump<T>(PumpTopic topic) : IEventPump<T>
         lock (_coalesceGate)
         {
             return _inFlight.Add(item);
+        }
+    }
+
+    private bool TryReleaseCoalesceKey(T item)
+    {
+        lock (_coalesceGate)
+        {
+            return _inFlight.Remove(item);
         }
     }
 

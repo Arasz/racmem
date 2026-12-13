@@ -17,6 +17,23 @@ public sealed class EventPumpTests
     private sealed record Item(int Value);
 
     [Fact]
+    public void Discard_RemovesAPendingItem_AndASecondEnqueueIsDeliveredOnce()
+    {
+        var pump = new EventPump<string>(new PumpTopic(8, 8, true));
+        pump.TryEnqueue("a");
+
+        pump.Discard("a");
+        pump.QueuedCount.ShouldBe(0);
+        pump.DrainUpTo(8).ShouldBeEmpty();
+
+        pump.TryEnqueue("a");
+        pump.Discard("a");
+        pump.TryEnqueue("a").ShouldBeTrue();
+        pump.DrainUpTo(8).ShouldBe(["a"]);
+        pump.QueuedCount.ShouldBe(0);
+    }
+
+    [Fact]
     public void TryEnqueue_BeyondCapacity_ReturnsFalseAndCountsTheDrop()
     {
         var pump = new EventPump<Item>(new PumpTopic(Ceiling: 10, Capacity: 2, Coalesce: false));
