@@ -56,6 +56,18 @@ public sealed class BackgroundSchedulerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ATaskThatIsNotDue_IsNotCalled()
+    {
+        var later = Task("later", 1);
+        later.Interval = TimeSpan.FromHours(2);
+        await StartAsync(later, Task("sooner", 2));
+
+        await AdvanceAsync(Hour, waits: 2);
+
+        _runs.ShouldBe(["sooner"]);
+    }
+
+    [Fact]
     public async Task ASecondTask_StartsOnlyAfterTheFirstTurnEnds()
     {
         var gate = new TaskCompletionSource<long>();
@@ -164,6 +176,64 @@ public sealed class BackgroundSchedulerTests : IAsyncLifetime
         _logger.Entries.ShouldNotContain(e => e.EventId == 538);
     }
 
+    [Fact]
+    public async Task AnIntervalBeyondTheTimerLimit_IsWaitedOut_WithoutFaultingTheScheduler()
+    {
+        var task = Task("a", 1);
+        task.Interval = TimeSpan.FromHours(1200);
+        await StartAsync(task);
+
+        await AdvanceAsync(TimeSpan.FromDays(30), waits: 2);
+        _runs.ShouldBeEmpty();
+        await AdvanceAsync(TimeSpan.FromHours(1200) - TimeSpan.FromDays(30), waits: 3);
+
+        _runs.ShouldBe(["a"]);
+    }
+
+    [Fact]
+    public async Task AnIntervalReadThatThrows_KeepsTheLastInterval_AndTheOthersRun()
+    {
+        var broken = Task("broken", 1);
+        await StartAsync(broken, Task("good", 2));
+        broken.ReadFails = true;
+
+        await AdvanceAsync(Hour, waits: 2);
+        await AdvanceAsync(Hour, waits: 3);
+
+        _runs.ShouldBe(["broken", "good", "broken", "good"]);
+        _logger.Entries.Count(e => e.EventId == 540).ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task AZeroInterval_IsRaisedToOneSecond()
+    {
+        // Gives up after 20 turns, so a scheduler that spins fails the test instead of hanging it.
+        var task = new FakeTask("a", 1, TimeSpan.Zero, _ => System.Threading.Tasks.Task.FromResult(0L), _runs);
+        task.GiveUpAfter = 20;
+        await StartAsync(task);
+        _runs.ShouldBeEmpty();
+
+        await AdvanceAsync(TimeSpan.FromSeconds(1), waits: 2);
+
+        _runs.ShouldBe(["a"]);
+    }
+
+    [Fact]
+    public async Task StoppingDuringATurn_IsNotAFailure()
+    {
+        await StartAsync(new FakeTask("a", 1, Hour, async ct =>
+        {
+            await System.Threading.Tasks.Task.Delay(Timeout.Infinite, ct);
+            return 0;
+        }, _runs));
+        _time.Advance(Hour);
+        await UntilAsync(() => _runs.Count == 1);
+
+        await _scheduler!.StopAsync(TestContext.Current.CancellationToken);
+
+        _logger.Entries.ShouldNotContain(e => e.EventId == 538);
+    }
+
     private FakeTask Task(string name, int order) =>
         new(name, order, Hour, _ => System.Threading.Tasks.Task.FromResult(0L), _runs);
 
@@ -204,11 +274,21 @@ public sealed class BackgroundSchedulerTests : IAsyncLifetime
 
         public TimeSpan ExpectedDuration { get; init; } = TimeSpan.FromHours(1);
 
-        public ValueTask<TimeSpan> ReadIntervalAsync(CancellationToken cancellationToken) => new(Interval);
+        public bool ReadFails { get; set; }
+
+        public int GiveUpAfter { get; set; } = int.MaxValue;
+
+        public ValueTask<TimeSpan> ReadIntervalAsync(CancellationToken cancellationToken) =>
+            ReadFails ? throw new InvalidOperationException("store down") : new(Interval);
 
         public Task<long> RunAsync(CancellationToken cancellationToken)
         {
             runs.Add(name);
+            if (runs.Count >= GiveUpAfter)
+            {
+                Interval = TimeSpan.FromDays(1);
+            }
+
             return run(cancellationToken);
         }
     }

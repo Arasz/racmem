@@ -32,6 +32,8 @@ public sealed class SweepCodeCorpusNonInterferenceTests : IDisposable
     /// <summary>Longer than the entry's 1-day TTL, so one tick both fires and expires the row.</summary>
     private const int IntervalHours = 48;
 
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+
     private static readonly DateTimeOffset FixedNow = new(2026, 1, 15, 12, 0, 0, TimeSpan.Zero);
 
     private readonly string _bankPath;
@@ -167,11 +169,11 @@ public sealed class SweepCodeCorpusNonInterferenceTests : IDisposable
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         await _scheduler.StartAsync(cancellationToken);
-        await _scheduler.Waits.WaitAsync(1, cancellationToken);
+        (await _scheduler.Waits.WaitAsync(1, Deadline, cancellationToken)).ShouldBeTrue();
 
         _time.Advance(TimeSpan.FromHours(IntervalHours));
 
-        await _scheduler.Waits.WaitAsync(2, cancellationToken);
+        (await _scheduler.Waits.WaitAsync(2, Deadline, cancellationToken)).ShouldBeTrue();
         await _scheduler.StopAsync(cancellationToken);
     }
 

@@ -29,6 +29,8 @@ public sealed class SweepTaskTests : IDisposable
     /// <summary>Longer than the entry's 1-day TTL, so one tick both fires and expires the row.</summary>
     private const int IntervalHours = 48;
 
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+
     private static readonly DateTimeOffset FixedNow = new(2026, 1, 15, 12, 0, 0, TimeSpan.Zero);
 
     private readonly string _dataRoot = TestData.CreateTempRoot("sweep-hosted-service");
@@ -63,6 +65,25 @@ public sealed class SweepTaskTests : IDisposable
 
         (await RemainingHashesAsync()).ShouldNotContain(hash,
             "the reaper tick must delete the expired row, not merely report it");
+    }
+
+    [RetryFact]
+    public async Task ASweep_WaitsTheWholeConfiguredInterval()
+    {
+        var hash = await SeedExpiringEntryAsync();
+        var ct = TestContext.Current.CancellationToken;
+        await _scheduler.StartAsync(ct);
+        (await _scheduler.Waits.WaitAsync(1, Deadline, ct)).ShouldBeTrue();
+
+        _time.Advance(TimeSpan.FromHours(IntervalHours - 1));
+
+        (await _scheduler.Waits.WaitAsync(2, TimeSpan.FromSeconds(2), ct))
+            .ShouldBeFalse("a second wait means a turn ran before the interval ended");
+        (await RemainingHashesAsync()).ShouldContain(hash);
+        _time.Advance(TimeSpan.FromHours(1));
+        (await _scheduler.Waits.WaitAsync(2, Deadline, ct)).ShouldBeTrue();
+        await _scheduler.StopAsync(ct);
+        (await RemainingHashesAsync()).ShouldNotContain(hash);
     }
 
     [RetryFact]
@@ -103,11 +124,11 @@ public sealed class SweepTaskTests : IDisposable
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         await _scheduler.StartAsync(cancellationToken);
-        await _scheduler.Waits.WaitAsync(1, cancellationToken);
+        (await _scheduler.Waits.WaitAsync(1, Deadline, cancellationToken)).ShouldBeTrue();
 
         _time.Advance(TimeSpan.FromHours(IntervalHours));
 
-        await _scheduler.Waits.WaitAsync(2, cancellationToken);
+        (await _scheduler.Waits.WaitAsync(2, Deadline, cancellationToken)).ShouldBeTrue();
         await _scheduler.StopAsync(cancellationToken);
     }
 

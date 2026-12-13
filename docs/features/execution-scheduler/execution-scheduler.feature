@@ -17,11 +17,11 @@ Feature: One scheduler runs the server's background work
       When the scheduler runs a round
       Then they run as first, second, third
 
-  Rule: A task with no work gives up its turn
+  Rule: A task that is not due takes no turn
 
-    Scenario: The first task is idle
-      Given the first task has no work and the second has work
-      When the scheduler runs a round
+    Scenario: Only the second task is due
+      Given a first task due in 2 hours and a second task due in 1 hour
+      When 1 hour passes
       Then the second task runs and the first is not called
 
   Rule: A task is first due one interval after start

@@ -21,6 +21,11 @@ public sealed partial class BackgroundScheduler(
 {
     internal const string OperationName = "scheduler.turn";
 
+    /// <summary>A timer cannot wait longer than about 49 days, so a longer interval is waited in parts.</summary>
+    private static readonly TimeSpan LongestWait = TimeSpan.FromDays(30);
+
+    private static readonly TimeSpan ShortestInterval = TimeSpan.FromSeconds(1);
+
     /// <summary>Completed each time the scheduler starts to wait; test seam.</summary>
     internal TickSignal Waits { get; } = new();
 
@@ -29,10 +34,9 @@ public sealed partial class BackgroundScheduler(
         var slots = new List<Slot>();
         foreach (var task in tasks.OrderBy(t => t.Order))
         {
-            slots.Add(new Slot(task)
-            {
-                DueAt = timeProvider.GetUtcNow() + await task.ReadIntervalAsync(stoppingToken)
-            });
+            var slot = new Slot(task);
+            slot.DueAt = timeProvider.GetUtcNow() + await ReadIntervalAsync(slot, stoppingToken);
+            slots.Add(slot);
         }
 
         while (slots.Count > 0 && !stoppingToken.IsCancellationRequested)
@@ -40,7 +44,7 @@ public sealed partial class BackgroundScheduler(
             var delay = slots.Min(s => s.DueAt) - timeProvider.GetUtcNow();
             if (delay > TimeSpan.Zero)
             {
-                var wait = Task.Delay(delay, timeProvider, stoppingToken);
+                var wait = Task.Delay(delay < LongestWait ? delay : LongestWait, timeProvider, stoppingToken);
                 Waits.Increment();
                 await wait;
             }
@@ -96,7 +100,23 @@ public sealed partial class BackgroundScheduler(
         }
 
         slot.Waiting = null;
-        slot.DueAt = timeProvider.GetUtcNow() + await task.ReadIntervalAsync(stoppingToken);
+        slot.DueAt = timeProvider.GetUtcNow() + await ReadIntervalAsync(slot, stoppingToken);
+    }
+
+    /// <summary>A failed read keeps the last interval: one task must not stop the others.</summary>
+    private async ValueTask<TimeSpan> ReadIntervalAsync(Slot slot, CancellationToken stoppingToken)
+    {
+        try
+        {
+            var interval = await slot.Task.ReadIntervalAsync(stoppingToken);
+            slot.Interval = interval > ShortestInterval ? interval : ShortestInterval;
+        }
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+        {
+            Log.IntervalReadFailed(logger, slot.Task.Name, ex);
+        }
+
+        return slot.Interval;
     }
 
     private sealed class Slot(IBackgroundTask task)
@@ -104,6 +124,9 @@ public sealed partial class BackgroundScheduler(
         public IBackgroundTask Task { get; } = task;
 
         public DateTimeOffset DueAt { get; set; }
+
+        /// <summary>The last interval read; an hour until a read succeeds.</summary>
+        public TimeSpan Interval { get; set; } = TimeSpan.FromHours(1);
 
         /// <summary>The backlog after the last turn, while the task is being run again at once.</summary>
         public long? Waiting { get; set; }
@@ -113,6 +136,10 @@ public sealed partial class BackgroundScheduler(
     {
         [LoggerMessage(EventId = 538, Level = LogLevel.Error, Message = "Background task {Task} failed")]
         public static partial void TaskFailed(ILogger logger, string task, Exception exception);
+
+        [LoggerMessage(EventId = 540, Level = LogLevel.Warning,
+            Message = "Background task {Task} interval read failed; keeping the last interval")]
+        public static partial void IntervalReadFailed(ILogger logger, string task, Exception exception);
 
         [LoggerMessage(EventId = 539, Level = LogLevel.Warning,
             Message = "Background task {Task} took {ElapsedSeconds} s, expected {ExpectedSeconds} s")]

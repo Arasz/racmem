@@ -11,7 +11,7 @@ public interface IBackgroundTask
     /// <summary>A turn longer than this is logged; it is never cancelled.</summary>
     TimeSpan ExpectedDuration { get; }
 
-    /// <summary>The time from the end of one turn to the next. Must not throw on bad settings.</summary>
+    /// <summary>The time from the end of one turn to the next. A throw keeps the last one; under 1 s is raised to 1 s.</summary>
     ValueTask<TimeSpan> ReadIntervalAsync(CancellationToken cancellationToken);
 
     /// <summary>Does one turn and returns the number of units still waiting.</summary>
