@@ -182,6 +182,7 @@ internal static partial class AppRegistrations
         {
             services.AddRequiredSingleton<ISweepService, SweepService>();
             services.AddSingleton<MaintenanceJobRunner>();
+            services.AddSingleton<IBackgroundTask, MaintenancePollTask>();
             // One retention pass for both callers: the reaper below and `logs prune`.
             services.AddSingleton<ILogRetentionService, LogRetentionService>();
 

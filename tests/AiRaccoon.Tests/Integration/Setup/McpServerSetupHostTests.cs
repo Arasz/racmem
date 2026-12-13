@@ -155,6 +155,7 @@ public class McpServerSetupHostTests : IAsyncLifetime
 
         declared.ShouldContain(typeof(SweepTask));
         declared.ShouldContain(typeof(ExtractionTask));
+        declared.ShouldContain(typeof(MaintenancePollTask));
         host.Services.GetServices<IBackgroundTask>().Select(t => t.GetType()).ShouldBe(declared, ignoreOrder: true);
     }
 

@@ -61,18 +61,17 @@ public sealed partial class BackgroundScheduler(
     {
         stoppingToken.ThrowIfCancellationRequested();
         var task = slot.Task;
-        using var turn = telemetry.Begin(OperationName);
-        turn.Tag("task", task.Name);
         var start = timeProvider.GetTimestamp();
         long waiting = 0;
         try
         {
             waiting = await task.RunAsync(stoppingToken);
-            turn.Succeeded();
         }
         catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
         {
             // A task spans its own work; only a turn that failed is worth a span here.
+            using var turn = telemetry.Begin(OperationName);
+            turn.Tag("task", task.Name);
             turn.NoteWork();
             turn.Failed(ex);
             Log.TaskFailed(logger, task.Name, ex);

@@ -234,6 +234,16 @@ public sealed class BackgroundSchedulerTests : IAsyncLifetime
         _logger.Entries.ShouldNotContain(e => e.EventId == 538);
     }
 
+    [Fact]
+    public async Task ASuccessfulTurn_OpensNoScope()
+    {
+        await StartAsync(Task("a", 1));
+
+        await AdvanceAsync(Hour, waits: 2);
+
+        _telemetry.Opened.ShouldBe(0);
+    }
+
     private FakeTask Task(string name, int order) =>
         new(name, order, Hour, _ => System.Threading.Tasks.Task.FromResult(0L), _runs);
 
@@ -297,7 +307,13 @@ public sealed class BackgroundSchedulerTests : IAsyncLifetime
     {
         public List<string> WorkNoted { get; } = [];
 
-        public IOperationScope Begin(string operation) => new Scope(this);
+        public int Opened { get; private set; }
+
+        public IOperationScope Begin(string operation)
+        {
+            Opened++;
+            return new Scope(this);
+        }
 
         private sealed class Scope(WorkTelemetry owner) : IOperationScope
         {

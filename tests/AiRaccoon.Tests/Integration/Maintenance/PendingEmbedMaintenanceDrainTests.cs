@@ -84,7 +84,7 @@ public sealed class PendingEmbedMaintenanceDrainTests : IDisposable
     ///     The red baseline (prove-the-check-fails): the maintenance loop with no embed-draining job
     ///     registered — the exact shape before PendingEmbedJob existed, when the only sweep was the
     ///     heavy pass's own (default 60-minute) cadence — leaves the same seeded rows pending through
-    ///     the startup pass and five on-demand polls. Confirms the test above is a real gate, not one
+    ///     the startup pass. Confirms the test above is a real gate, not one
     ///     that would pass regardless of whether the job runs.
     /// </summary>
     [RetryFact]
@@ -97,13 +97,6 @@ public sealed class PendingEmbedMaintenanceDrainTests : IDisposable
         using var cts = new CancellationTokenSource();
         var run = service.StartAsync(cts.Token);
         await service.Ticks.WaitAsync(1, TestContext.Current.CancellationToken);
-        for (var i = 0; i < 5; i++)
-        {
-            _time.Advance(BankMaintenanceHostedService.OnDemandPollInterval);
-            await service.OnDemandPolls.WaitAsync(i + 1, TimeSpan.FromMilliseconds(200),
-                TestContext.Current.CancellationToken);
-        }
-
         (await PendingCountAsync()).ShouldBeGreaterThan(0);
 
         run.IsFaulted.ShouldBeFalse();
