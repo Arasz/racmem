@@ -402,6 +402,11 @@ internal static class MemorySql
     public const string CountPendingCodeEmbed =
         "SELECT COUNT(*) FROM code_entries WHERE embed_state = 'pending'";
 
+    /// <summary>Rows of both corpora a drain can still embed: pending and not abandoned.</summary>
+    public const string CountDrainableEmbed =
+        "SELECT (SELECT COUNT(*) FROM entries INDEXED BY idx_entries_embed_state WHERE embed_state = 'pending' AND embed_attempts < 3) + " +
+        "(SELECT COUNT(*) FROM code_entries INDEXED BY idx_code_entries_embed_state WHERE embed_state = 'pending' AND embed_attempts < 3)";
+
     /// <summary>
     ///     Bank-wide (not project-scoped) pending code rows for the code-reindex drain — mirrors SelectAllPendingForEmbed.
     ///     S2: the same MaxEmbedAttempts exclusion as HasPendingCodeEmbed (see its own remark on the literal 3) — a

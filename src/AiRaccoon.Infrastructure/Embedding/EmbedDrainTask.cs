@@ -1,3 +1,4 @@
+using Dapper;
 using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Observability;
@@ -56,8 +57,8 @@ public sealed class EmbedDrainTask(
     public Task WaitForWorkAsync(CancellationToken cancellationToken) => pump.WaitForItemAsync(cancellationToken);
 
     /// <summary>
-    ///     Takes one queued request and drains it. Returns 0: a pass that used its whole row budget signals
-    ///     its corpus again, which runs it again.
+    ///     Takes one queued request and drains it, then returns the rows of both corpora still to embed. A pass
+    ///     that used its whole row budget also signals its corpus again.
     /// </summary>
     public async Task<long> RunAsync(CancellationToken cancellationToken)
     {
@@ -65,7 +66,7 @@ public sealed class EmbedDrainTask(
         var taken = pump.DrainUpTo(1);
         if (taken.Count == 0)
         {
-            return 0;
+            return await CountWaitingAsync(cancellationToken);
         }
 
         try
@@ -81,7 +82,14 @@ public sealed class EmbedDrainTask(
             Drains.Increment();
         }
 
-        return 0;
+        return await CountWaitingAsync(cancellationToken);
+    }
+
+    private async Task<long> CountWaitingAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await factory.OpenBankAsync(cancellationToken);
+        return await connection.ExecuteScalarAsync<long>(
+            new CommandDefinition(MemorySql.CountDrainableEmbed, cancellationToken: cancellationToken));
     }
 
     /// <summary>One drain pass for one request: open a connection, drain up to the configured rows-per-run for its corpus. Test seam.</summary>
