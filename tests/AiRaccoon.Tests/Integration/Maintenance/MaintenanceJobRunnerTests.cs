@@ -323,7 +323,8 @@ public sealed class MaintenanceJobRunnerTests : IDisposable
 
         var running = runner.RunDueAsync(first, [job], ct);
         await job.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
-        var waiting = Task.Run(() => runner.RunDueAsync(second, [job], ct), ct);
+        // Called directly: it has reached the gate, or passed it, before the first job is released.
+        var waiting = runner.RunDueAsync(second, [job], ct);
         var overlapped = await Task.WhenAny(job.EnteredTwice.Task, Task.Delay(TimeSpan.FromMilliseconds(500), ct)) ==
                          job.EnteredTwice.Task;
         job.Release.SetResult();
