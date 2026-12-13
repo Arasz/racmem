@@ -25,12 +25,29 @@ public sealed partial class MaintenanceJobRunner(
     IMeasurementRecorder measurements,
     ILogger<MaintenanceJobRunner> logger)
 {
+    private readonly SemaphoreSlim _pass = new(1, 1);
+
+    /// <summary>One pass at a time: a second caller waits, then reads the ledger the first one stamped.</summary>
     public async Task<IReadOnlyList<MaintenanceJobOutcome>> RunDueAsync(SqliteConnection connection,
         IReadOnlyList<IMaintenanceJob> jobs, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(jobs);
 
+        await _pass.WaitAsync(cancellationToken);
+        try
+        {
+            return await RunDueInTurnAsync(connection, jobs, cancellationToken);
+        }
+        finally
+        {
+            _pass.Release();
+        }
+    }
+
+    private async Task<IReadOnlyList<MaintenanceJobOutcome>> RunDueInTurnAsync(SqliteConnection connection,
+        IReadOnlyList<IMaintenanceJob> jobs, CancellationToken cancellationToken)
+    {
         var now = timeProvider.GetUtcNow();
         var outcomes = new List<MaintenanceJobOutcome>(jobs.Count);
         foreach (var job in jobs)
