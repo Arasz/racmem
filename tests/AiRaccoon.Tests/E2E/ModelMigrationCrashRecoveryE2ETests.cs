@@ -44,7 +44,7 @@ public sealed class ModelMigrationCrashRecoveryE2ETests : IAsyncLifetime
 
     /// <summary>How long the mid-drain test waits for the relay to acquire the migration lease —
     /// the earliest bank-visible sign the drain started. 120s covers the 15s on-demand poll
-    /// (<see cref="AiRaccoon.Infrastructure.Maintenance.BankMaintenanceHostedService.OnDemandPollInterval" />)
+    /// (<see cref="AiRaccoon.Infrastructure.Maintenance.MaintenancePollTask.Interval" />)
     /// with huge slack for a starved runner; the drain then has its own window below.</summary>
     private static readonly TimeSpan RelayStartCap = TimeSpan.FromSeconds(120);
 

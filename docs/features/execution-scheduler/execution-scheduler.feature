@@ -15,7 +15,7 @@ Feature: One scheduler runs the server's background work
     Scenario: The poll and the heavy pass meet
       Given the heavy pass is running a job
       When the poll finds the same job due
-      Then the poll waits for the heavy pass
+      Then the poll gives up its turn without waiting
       And the job runs once
 
   Rule: Tasks run in their declared order

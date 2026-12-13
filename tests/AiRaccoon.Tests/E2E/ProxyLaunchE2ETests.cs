@@ -85,7 +85,7 @@ public sealed class ProxyLaunchE2ETests : IAsyncLifetime
     ///     evidence that pass (checkpoint, then jobs, then a second checkpoint if any job ran) is done; the
     ///     WAL-empty assertion right after is the same evidence read from the file the checkpoint acts on.
     ///     The only other window this could reopen in is the 15s on-demand poll
-    ///     (<see cref="BankMaintenanceHostedService.OnDemandPollInterval" />) — safe here because that loop
+    ///     (<see cref="MaintenancePollTask.Interval" />) — safe here because that loop
     ///     never calls the checkpoint pragma at all (<c>RunOnDemandPollLoopAsync</c> only runs due jobs), so
     ///     it cannot restore file content even if it wakes before this method returns.
     /// </remarks>

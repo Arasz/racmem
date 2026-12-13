@@ -45,6 +45,28 @@ public sealed partial class MaintenanceJobRunner(
         }
     }
 
+    /// <summary>Runs the due jobs unless a pass is already running; that pass covers them.</summary>
+    public async Task<IReadOnlyList<MaintenanceJobOutcome>> TryRunDueAsync(SqliteConnection connection,
+        IReadOnlyList<IMaintenanceJob> jobs, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(jobs);
+
+        if (!await _pass.WaitAsync(TimeSpan.Zero, cancellationToken))
+        {
+            return [];
+        }
+
+        try
+        {
+            return await RunDueInTurnAsync(connection, jobs, cancellationToken);
+        }
+        finally
+        {
+            _pass.Release();
+        }
+    }
+
     private async Task<IReadOnlyList<MaintenanceJobOutcome>> RunDueInTurnAsync(SqliteConnection connection,
         IReadOnlyList<IMaintenanceJob> jobs, CancellationToken cancellationToken)
     {
