@@ -207,6 +207,31 @@ public sealed class EmbedDrainServiceTests : IDisposable
             "the coalesced signal cost nothing durable — the row is still pending");
     }
 
+    [RetryFact]
+    public async Task ATurn_ReportsThePendingRowsStillWaiting_WithoutTheAbandonedOnes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await _factory.OpenBankAsync(ct);
+        await connection.ExecuteAsync(new CommandDefinition(
+            """
+            INSERT INTO entries (hash, path, value, scope, project_id, created_at, updated_at, embed_state, embed_attempts)
+            VALUES ('m1', 'a.md', 'a', 'project', 'acme', 0, 0, 'pending', 0),
+                   ('m2', 'b.md', 'b', 'project', 'acme', 0, 0, 'pending', 2),
+                   ('m3', 'c.md', 'c', 'project', 'acme', 0, 0, 'pending', 3)
+            """, cancellationToken: ct));
+        await connection.ExecuteAsync(new CommandDefinition(
+            """
+            INSERT INTO code_entries (hash, path, value, source_file, line_start, line_end, project_id, created_at, updated_at, embed_state, embed_attempts)
+            VALUES ('c1', 'src/A.cs', 'a', 'src/A.cs', 1, 2, 'acme', 1, 1, 'pending', 0),
+                   ('c2', 'src/B.cs', 'b', 'src/B.cs', 1, 2, 'acme', 1, 1, 'pending', 3),
+                   ('c3', 'src/C.cs', 'c', 'src/C.cs', 1, 2, 'acme', 1, 1, 'embedded', 0)
+            """, cancellationToken: ct));
+
+        var waiting = await NewService(TestData.NewEmbedDrainPump()).RunAsync(ct);
+
+        waiting.ShouldBe(3, "two memory rows and one code row can still be embedded");
+    }
+
     private static async Task SeedPendingProviderAndRowAsync(SqliteConnection connection)
     {
         await connection.ExecuteAsync(new CommandDefinition(

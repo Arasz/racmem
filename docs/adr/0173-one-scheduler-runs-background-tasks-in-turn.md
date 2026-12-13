@@ -23,12 +23,13 @@ duration and one `RunAsync` that returns the units still waiting.
 - Time is measured and an overrun is logged. Nothing is cancelled except at host shutdown.
 - Lag comes from the task's own result. The scheduler never counts rows to find work.
 
-Services move one per release. Sweep moves first. The heavy maintenance pass stays outside until lag figures
+Services move one pull request at a time, all in 6.1.0. Sweep moves first. The heavy maintenance pass stays outside until lag figures
 exist. The 15 s maintenance poll does not move before maintenance jobs have a single-flight guard.
 
 The embed drain is a task with a signal (`ISignalledTask`): the scheduler waits for the clock or for the
-embed pump, whichever is first, so a new write is embedded without waiting for an interval. The drain returns
-no waiting count; a pass that used its whole row budget signals itself again. A shared limit for parallel
+embed pump, whichever is first, so a new write is embedded without waiting for an interval. The drain reports
+the rows still to embed as its waiting count, without the abandoned ones; a pass that used its whole row budget
+also signals itself again. Sweep, extraction and the poll leave nothing behind, so they report no lag. A shared limit for parallel
 work inside a task waits for a task that runs work in parallel.
 
 ## Options not chosen
