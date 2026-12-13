@@ -109,7 +109,7 @@ public sealed class MetricsConfigKeysTests
     public void InternalSeriesPrefixes_CoversJobDrainWriteSearchMcpAndRechunk()
     {
         MetricsConfigKeys.InternalSeriesPrefixes.ShouldBe(
-            ["job.", "drain.", "write.", "search.query.", "search.fusion.", "chunk.rechunk.", "mcp.", "logs.", "dotnet.", "process.io."]);
+            ["job.", "drain.", "write.", "search.query.", "search.fusion.", "chunk.rechunk.", "mcp.", "logs.", "dotnet.", "process.io.", "scheduler."]);
     }
 
     [Fact]
