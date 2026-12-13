@@ -1,90 +1,124 @@
-Feature: One scheduler runs the server's background work
+Feature: All background work goes through a two-lane executor
   As the person who runs a racmem server on their own machine
-  I want the server's background work to run in a fixed order with a known limit per turn
+  I want all background work to run as requests through one executor
   So that background load is predictable and I can see what is waiting
 
-  Rule: Only one background task runs at a time
+  Rule: All background work goes through the executor
 
-    Scenario: Two tasks have work in the same round
-      Given two registered tasks that both have work
-      When the scheduler runs a round
-      Then the second task starts only after the first task has finished its turn
+    Scenario: A trigger fires
+      Given a timer, a file event, a write or a tool call
+      When it has background work to start
+      Then it only puts a request in a topic
 
-  Rule: A maintenance job does not run twice at once
+    Scenario: New code starts its own background loop
+      Given a loop, timer or task that is not on the approved list
+      When the architecture test runs
+      Then it fails and names the file
 
-    Scenario: The poll and the heavy pass meet
-      Given the heavy pass is running a job
-      When the poll finds the same job due
-      Then the poll gives up its turn without waiting
-      And the job runs once
+  Rule: At most two background tasks run at once
 
-  Rule: Tasks run in their declared order
+    Scenario: Both lanes have many requests
+      Given several requests in each lane
+      When the executor runs
+      Then one embedding task and one other task run at the same time and no third task starts
 
-    Scenario: Tasks are registered in a different order than declared
-      Given tasks declared as first, second and third, registered in reverse
-      When the scheduler runs a round
-      Then they run as first, second, third
+  Rule: A lane serves its topics in the declared order
 
-  Rule: A task that is not due takes no turn
-
-    Scenario: Only the second task is due
-      Given a first task due in 2 hours and a second task due in 1 hour
-      When 1 hour passes
-      Then the second task runs and the first is not called
-
-  Rule: A task is first due one interval after start
-
-    Scenario: The server has just started
-      Given a task with an interval of 1 hour
-      When the server has run for less than 1 hour
-      Then the task has not run
+    Scenario: Many digests wait with one sweep
+      Given 100 digest requests and 1 sweep request
+      When lane 2 goes through its topics once
+      Then one digest and the sweep have run
 
   Rule: A turn takes at most the task's unit limit
 
-    Scenario: More work waits than one turn may take
-      Given a task with a limit of 10 units and 25 units waiting
-      When the scheduler runs one round
-      Then 10 units are done and 15 are left for later rounds
+    Scenario: More rows wait than one batch
+      Given 300 rows that wait for an embedding and a batch of 128
+      When the drain runs until its topic is empty
+      Then its turns take 128, 128 and 44 rows
 
-    Scenario: A turn runs longer than expected
-      Given a task whose turn takes longer than its expected time
-      When the turn ends
-      Then the overrun is counted and the turn's work is kept
+    Scenario: One row of a full batch fails
+      Given 130 rows that wait, a batch of 128 and one row that fails
+      When the first turn ends
+      Then the drain requests another turn without waiting for a timer
 
-  Rule: Lag is what still waits after a turn
+    Scenario: The sweep has more expired entries than one turn may take
+      Given expired entries for three turns
+      When the sweep runs until its topic is empty
+      Then each turn deletes at most its limit
 
-    Scenario: Work is left over
-      Given a task with a limit of 10 units and 25 units waiting
-      When its turn ends
-      Then its reported lag is 15
+    Scenario: Extraction reads the shared index
+      Given more shared entries than one read may take
+      When extraction runs a turn
+      Then it reads no more than its limit
 
-  Rule: A request is not lost while a task runs
+  Rule: A topic lags while it is not empty
 
-    Scenario: A signal arrives during the task's turn
-      Given a task whose turn is running
-      When new work is signalled for it
-      Then the task gets one more turn without waiting for its timer
+    Scenario: The drain reports its progress
+      Given 300 rows wait when the drain goes from idle to busy
+      When it has processed 128 rows
+      Then its lag figure is 172
 
-  Rule: A request that always fails does not block the others
+    Scenario: The work is done
+      Given the drain has a lag figure above 0
+      When its topic becomes empty and no row waits
+      Then the figure returns to 0
+
+  Rule: A request that fails three times is dropped
+
+    Scenario: A request fails every time
+      Given a request whose turn always fails
+      When it has failed 3 times
+      Then it is dropped and the other requests run
+
+    Scenario: A new trigger arrives while a failing request waits
+      Given a request that has failed 2 times waits in its topic
+      When a trigger sends the same request again
+      Then the topic holds one request that has failed 2 times
 
     Scenario: One row fails every attempt
       Given one row that always fails and one row behind it that succeeds
-      When the scheduler runs until the failing row reaches its attempt limit
+      When the drain runs until the failing row reaches its attempt limit
       Then the failing row is parked and the other row is done
 
-  Rule: A failing task does not stop the scheduler
+  Rule: A priority write is embedded first
+
+    Scenario: A memory is added behind a large backlog
+      Given 10000 rows wait for an embedding
+      When an agent adds a memory with several chunks
+      Then those chunks are embedded in the next drain turn
+
+  Rule: A maintenance job runs as one request at a time
+
+    Scenario: A vacuum is due
+      Given 4 hours have passed since the last vacuum
+      When lane 2 takes the maintenance request
+      Then the vacuum runs once and no embedding turn starts until it ends
+
+    Scenario: A model migration is requested
+      Given a user starts a model migration
+      When lane 1 is free
+      Then the migration runs there
+
+  Rule: A full digest topic loses no file
+
+    Scenario: A mass edit is larger than the digest topic
+      Given more file changes than the digest topic can hold
+      When the executor has finished
+      Then every changed file is digested
+
+  Rule: A failing task does not stop its lane
 
     Scenario: A task throws during its turn
-      Given two tasks with work, where the first one throws
-      When the scheduler runs a round
-      Then the second task still runs and the failure is logged
+      Given two requests where the first one throws
+      When the lane runs
+      Then the second still runs and the failure is logged
 
   Rule: The database is the durable record of waiting work
 
     Scenario: The server restarts with work waiting
       Given work is waiting and the server stops before doing it
       When the server starts again
-      Then the work is done without a new request
+      Then the work is done without a new write
 
   Rule: Shutdown is bounded
 
@@ -98,37 +132,9 @@ Feature: One scheduler runs the server's background work
       When the server starts again
       Then the job is not marked done and runs again with the same result
 
-  Rule: Every background task is registered
+  Rule: Logs survive a long turn
 
-    Scenario: A task type exists and is not registered
-      Given a background task type in the server
-      When the registered tasks are compared with the task types that exist
-      Then a missing registration is reported as a failure
-
-  Rule: Moving a service onto the scheduler keeps what it does
-
-    Scenario: A moved service keeps its cadence and results
-      Given a service that has moved onto the scheduler
-      When its interval passes
-      Then it does the same work at the same cadence as before
-
-  @deferred
-  Scenario: Parallel work inside a task stays under one shared limit
-
-  @deferred
-  Scenario: The heavy maintenance pass runs as a scheduler task
-
-  @deferred
-  Scenario: CPU use during a mass edit is capped
-
-  Rule: Work that arrives wakes the scheduler
-
-    Scenario: A write is embedded without waiting for the clock
-      Given an idle scheduler
-      When a write signals the embed drain
-      Then the drain runs at once
-
-    Scenario: A signal arrives while the drain runs
-      Given the drain is running
-      When a write signals the embed drain
-      Then exactly one more drain run follows
+    Scenario: Lane 2 is busy for a long time
+      Given a vacuum that keeps lane 2 busy
+      When the server writes 10000 log lines
+      Then no log line is dropped
