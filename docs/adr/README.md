@@ -207,7 +207,8 @@ has every name; the records keep theirs, because a record is frozen.
 | [0170 — The pending-row polls name their index](0170-the-pending-row-polls-name-their-index.md) | The two 15 s pending-row checks use `INDEXED BY` on the `embed_state` index, because after `ANALYZE` the planner scanned the whole table. Ships 6.0.7 | — |
 | [0171 — The source-file lookup has its own index](0171-the-source-file-lookup-has-its-own-index.md) | A partial index on `entries(source_file)` replaces a full scan on every digest and memory write. Ships 6.0.8 | — |
 | [0172 — The server persists its own runtime metrics](0172-the-server-persists-its-own-runtime-metrics.md) | CPU time, memory, GC, thread pool and, on Windows, process I/O go into the bank each flush tick. Ships 6.0.9 | — |
-| [0173 — One scheduler runs background tasks in turn](0173-one-scheduler-runs-background-tasks-in-turn.md) | One hosted service owns the clock and runs due tasks one at a time in order; sweep moves first. Ships 6.1.0 | — |
+| [0173 — One scheduler runs background tasks in turn](0173-one-scheduler-runs-background-tasks-in-turn.md) | One hosted service owns the clock and runs due tasks one at a time in order; sweep moves first. Ships 6.1.0. **Superseded** by ADR-0174 | — |
+| [0174 — All background work goes through a two-lane executor](0174-all-background-work-goes-through-a-two-lane-executor.md) | Triggers only send typed requests; two lanes (embedding, everything else) run them, at most 2 at once; replaces the serial scheduler of ADR-0173. Ships 6.1.0 | — |
 
 ## Numbers never used
 
