@@ -208,7 +208,7 @@ internal static partial class ToolRefusals
             catch (Exception ex) when (ex.IsBankBusy())
             {
                 // Transient lock contention, not a crash: one friendly line with no exception
-                // attached (the same shape ExtractionHostedService logs for this condition),
+                // attached (the same shape ExtractionTask logs for this condition),
                 // and a caller-visible retry instruction instead of EventId 912's raw type name.
                 const string reason = "the bank is busy (another writer holds the lock); retry the call";
                 return Refused(request, $"{BankBusyPrefix}: {reason}", $"{BankBusyPrefix}: {reason}",

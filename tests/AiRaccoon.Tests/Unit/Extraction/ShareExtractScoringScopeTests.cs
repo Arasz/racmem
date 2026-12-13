@@ -39,8 +39,8 @@ public sealed class ShareExtractScoringScopeTests
             cancellationToken: TestContext.Current.CancellationToken);
         var scoreViaTool = toolResult.Data!.Candidates.Single(c => c.Hash == "h1").Score;
 
-        var hostedService = new ExtractionHostedService(store, runner, queue, time, TestTelemetry.None,
-            NullLogger<ExtractionHostedService>.Instance);
+        var hostedService = new ExtractionTask(store, runner, queue, TestTelemetry.None,
+            NullLogger<ExtractionTask>.Instance);
         await hostedService.RunOnceAsync(TestContext.Current.CancellationToken);
         var scoreViaLoop = queue.LastCandidates!.Single(c => c.Hash == "h1").Score;
 

@@ -326,7 +326,8 @@ jobs:
         # GoldenFileTests skips itself off osx-arm64 — the golden reference is a
         # host-specific ONNX artifact, not a portable expectation.
         # Performance!=Benchmark: see the build-fast filter for why.
-        run: dotnet test --project tests/AiRaccoon.Tests --filter "Speed=Slow&Performance!=Benchmark" --no-build -v m
+        # --output Detailed names every finished test and --timeout ends a hung run, so a hang can be traced.
+        run: dotnet test --project tests/AiRaccoon.Tests --filter "Speed=Slow&Performance!=Benchmark" --no-build -v m -- --output Detailed --no-progress --timeout 20m
       - name: Upload test stderr log
         # Host and CLI console logs go to this file, not the job log (tests/AiRaccoon.Tests/TestConsoleLog.cs).
         if: failure()

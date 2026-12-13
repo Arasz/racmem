@@ -385,7 +385,7 @@ internal static partial class AppRegistrations
         /// <summary>Background loops for the long-lived web host — the sole surviving host shape, so always registered.</summary>
         private void RegisterLongLivedBackgroundServices()
         {
-            services.AddHostedService<ExtractionHostedService>();
+            services.AddSingleton<IBackgroundTask, ExtractionTask>();
             services.AddSingleton<IBackgroundTask, SweepTask>();
             services.AddHostedService<BackgroundScheduler>();
         }

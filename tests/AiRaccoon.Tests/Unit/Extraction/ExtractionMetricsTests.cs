@@ -24,15 +24,15 @@ public sealed class ExtractionMetricsTests
 
     private static ExtractionCandidateRow Row(string hash, string value = "organic fact about beta") => new(hash, $"{hash}.md", value, null, 0.5, 0, FixedNow.AddDays(-5), null);
 
-    private static (ExtractionHostedService Service, PromotionQueueService Queue) NewStack(
+    private static (ExtractionTask Service, PromotionQueueService Queue) NewStack(
         FakeExtractionStore store, InMemoryPromotionQueueStore queueStore, PromotionQueueMetrics metrics,
         FakeTimeProvider time)
     {
         var queue = new PromotionQueueService(queueStore, store, new UniformCountEvictionPolicy(),
             metrics, NullLogger<PromotionQueueService>.Instance, time);
         var runner = new SharedExtractionRunner(store, new SharedExtractionService(), queue, time);
-        var service = new ExtractionHostedService(store, runner, queue, time, TestTelemetry.None,
-            NullLogger<ExtractionHostedService>.Instance);
+        var service = new ExtractionTask(store, runner, queue, TestTelemetry.None,
+            NullLogger<ExtractionTask>.Instance);
         return (service, queue);
     }
 
