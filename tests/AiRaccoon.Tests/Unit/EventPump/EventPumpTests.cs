@@ -17,20 +17,23 @@ public sealed class EventPumpTests
     private sealed record Item(int Value);
 
     [Fact]
-    public void Discard_RemovesAPendingItem_AndASecondEnqueueIsDeliveredOnce()
+    public void IsQueued_IsTrueOnlyWhileAnItemWaits()
     {
         var pump = new EventPump<string>(new PumpTopic(8, 8, true));
+        pump.IsQueued("a").ShouldBeFalse();
         pump.TryEnqueue("a");
+        pump.IsQueued("a").ShouldBeTrue();
+        pump.DrainUpTo(1);
+        pump.IsQueued("a").ShouldBeFalse();
 
-        pump.Discard("a");
-        pump.QueuedCount.ShouldBe(0);
-        pump.DrainUpTo(8).ShouldBeEmpty();
+        var full = new EventPump<string>(new PumpTopic(1, 1, true));
+        full.TryEnqueue("a");
+        full.TryEnqueue("b").ShouldBeFalse();
+        full.IsQueued("b").ShouldBeFalse();
 
-        pump.TryEnqueue("a");
-        pump.Discard("a");
-        pump.TryEnqueue("a").ShouldBeTrue();
-        pump.DrainUpTo(8).ShouldBe(["a"]);
-        pump.QueuedCount.ShouldBe(0);
+        var every = new EventPump<string>(new PumpTopic(8, 8, false));
+        every.TryEnqueue("a");
+        every.IsQueued("a").ShouldBeFalse();
     }
 
     [Fact]

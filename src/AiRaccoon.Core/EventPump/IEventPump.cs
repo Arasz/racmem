@@ -34,6 +34,6 @@ public interface IEventPump<T>
     /// <summary>Changes the cap applied to future enqueues; already-queued items are unaffected.</summary>
     void ApplyCapacity(int capacity);
 
-    /// <summary>Removes a pending request from a coalescing topic; does nothing on a topic that does not coalesce.</summary>
-    void Discard(T item);
+    /// <summary>True while an equal item waits on a coalescing topic; always false on a topic that does not coalesce.</summary>
+    bool IsQueued(T item);
 }

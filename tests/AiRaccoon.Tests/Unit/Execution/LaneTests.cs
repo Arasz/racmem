@@ -145,6 +145,94 @@ public sealed class LaneTests
     }
 
     [Fact]
+    public async Task ADroppedRequestsCopy_IsCountedWhileItWaits_AndIsSkippedNotRun()
+    {
+        var attempts = 0;
+        var entered = new TaskCompletionSource();
+        var gate = new TaskCompletionSource();
+        var a = new EventPump<string>(new PumpTopic(1, 1, true));
+        var b = Pump();
+        var first = Topic("a", a, (request, _) =>
+        {
+            if (++attempts == 3)
+            {
+                a.TryEnqueue(request);
+                b.TryEnqueue("hold");
+            }
+
+            throw new InvalidOperationException("no");
+        });
+        var second = Topic("b", b, async (_, token) =>
+        {
+            entered.TrySetResult();
+            await gate.Task.WaitAsync(token);
+        });
+        a.TryEnqueue("a");
+
+        await using var lane = Running.Start(new Lane([first, second]));
+        await entered.Task.WaitAsync(Patience, TestContext.Current.CancellationToken);
+
+        a.QueuedCount.ShouldBe(1);
+        a.TryEnqueue("b").ShouldBeFalse();
+        gate.SetResult();
+        await lane.IdleAsync(a, b);
+        attempts.ShouldBe(3);
+        a.TryEnqueue("b").ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task ARetryRefusedByAFullQueue_IsDropped_AndALaterRequestGetsThreeAttempts()
+    {
+        var attempts = 0;
+        var pump = new EventPump<string>(new PumpTopic(1, 1, true));
+        var topic = Topic("t", pump, (request, _) =>
+        {
+            if (request != "a")
+            {
+                return Task.CompletedTask;
+            }
+
+            if (++attempts == 2)
+            {
+                pump.TryEnqueue("x");
+            }
+
+            throw new InvalidOperationException("no");
+        });
+        pump.TryEnqueue("a");
+
+        await using var lane = Running.Start(new Lane([topic]));
+        await lane.IdleAsync(pump);
+        pump.TryEnqueue("a");
+        await lane.IdleAsync(pump);
+
+        attempts.ShouldBe(5);
+        pump.DroppedCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ACopySentDuringEveryFailedTurn_StillRunsThreeTimes()
+    {
+        var attempts = 0;
+        var pump = Pump();
+        var topic = Topic("t", pump, (request, _) =>
+        {
+            if (++attempts <= 5)
+            {
+                pump.TryEnqueue(request);
+            }
+
+            throw new InvalidOperationException("no");
+        });
+        pump.TryEnqueue("a");
+
+        await using var lane = Running.Start(new Lane([topic]));
+        await lane.IdleAsync(pump);
+
+        attempts.ShouldBe(3);
+    }
+
+    [Fact]
     public async Task Stopping_CancelsTheRunningTurn_AndDoesNotRetryIt()
     {
         var started = new TaskCompletionSource();
