@@ -7,29 +7,39 @@
     "All background work runs as execution requests through one executor with two lanes",
     "One typed topic per request type",
     "Priority embed requests for direct add_memory and ingest writes",
-    "Sweep unit limit and bounded extraction read",
-    "Vacuum every 4 hours; larger default log buffer"
+    "Each sweep turn uses one project and connection and examines and deletes at most 128 entry rows",
+    "Bounded extraction read and result-preserving cleanup and sharing requests",
+    "Vacuum handoff for scheduled vacuum and one-off vector-table reclaim",
+    "One flush batch per round with follow-up turns for remaining logs",
+    "Four-hour default vacuum interval and configurable 16384-entry default log buffer"
   ],
   "outOfScope": [
     "watchdogs",
     "CPU caps: digest limit, ONNX thread cap, GC mode",
     "parallel reads inside one task",
-    "foreground embedding in search and add_memory"
+    "foreground embedding on the search and add_memory request paths"
   ],
   "constraints": [
     "TimeProvider only; no wall-clock sleeps in tests",
     "src/AiRaccoon.Infrastructure and src/AiRaccoon.Core layering rules hold",
     "Background embedding keeps one ONNX caller",
     "No new package",
-    "At most 2 background tasks run at once"
+    "At most 2 executor turns run at once",
+    "One request per ready topic per round in the declared order",
+    "Sweep advances by the last examined ID after a successful turn, even on a page with zero deletions, and uses an upper ID bound per project pass",
+    "Sweep preserves access, scope, shared protection, TTL, rating, dry-run and tombstone rules",
+    "Close lane 1 admission before waiting for its active turn and reopen it when the vacuum job exits",
+    "Explicit vacuum interval settings take precedence over the default",
+    "Each tool caller waits outside the executor and receives its existing result across continuation turns"
   ],
   "nonFunctional": [
     "An idle server does no database write that it does not do today",
-    "Shutdown within 10 s",
+    "Host shutdown wait is bounded to 10 seconds, with a final log flush attempt subject to remaining time and sink ownership",
+    "Persist all 10000 distinct test records from an initially empty log buffer after a blocked lane resumes, with zero dropped records",
     "No COUNT per turn"
   ],
   "rulings": [
-    { "ruling": "Budget is work units; time is measured and overruns reported; nothing is cancelled", "from": "owner, 2026-12-13" },
+    { "ruling": "Budget is work units. Report time overruns without cancelling the turn", "from": "owner, 2026-12-13" },
     { "ruling": "Requests are removed on read; the database row is the record", "from": "owner, 2026-12-13" },
     { "ruling": "All background work goes through the executor; a trigger only sends a request", "from": "owner, 2026-12-13, round 2" },
     { "ruling": "Two lanes by type, at most 2 processing tasks; no CPU limits", "from": "owner, 2026-12-13, round 2" },
@@ -41,11 +51,10 @@
   ],
   "assumptions": [
     "Lane order: priority, backlog, migration; log flush, metrics flush, maintenance, digest, scan, sweep, extraction",
-    "Lane 1 pauses while VACUUM runs",
-    "A turn's unit limit is the batch size the service uses today; the sweep limit is 128",
+    "Keep existing service batch sizes where defined, including 2000 rows per log flush turn",
     "A row's attempt limit is the one the service uses today, else 3",
     "Each timer keeps its current interval, except vacuum",
-    "The default log buffer becomes 16384",
+    "The full log buffer may retain roughly 30 to 100 MB. Measure retained heap and catch-up time with representative records.",
     "Hosting polls in other processes and the model's own load-time compile are on the approved list"
   ],
   "deferred": []

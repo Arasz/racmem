@@ -22,12 +22,18 @@ Feature: All background work goes through a two-lane executor
       When the executor runs
       Then one embedding task and one other task run at the same time and no third task starts
 
-  Rule: A lane serves its topics in the declared order
+    Scenario: A foreground request needs an embedding
+      Given both background lanes have active turns
+      When search embeds its query or add_memory embeds its first chunk
+      Then that embedding runs on the request path without an executor slot
 
-    Scenario: Many digests wait with one sweep
-      Given 100 digest requests and 1 sweep request
-      When lane 2 goes through its topics once
-      Then one digest and the sweep have run
+  Rule: A lane serves each ready topic once per round in the declared order
+
+    Scenario: All lane 2 topics have requests and two topics stay busy
+      Given every lane 2 topic has a request and logs and digests have more work after one turn
+      When lane 2 completes a round
+      Then it runs one turn each for log flush, metrics flush, maintenance, watch digest, folder scan, sweep and extraction in that order
+      And it returns to the log topic at the start of the next round
 
   Rule: A turn takes at most the task's unit limit
 
@@ -42,9 +48,18 @@ Feature: All background work goes through a two-lane executor
       Then the drain requests another turn without waiting for a timer
 
     Scenario: The sweep has more expired entries than one turn may take
-      Given expired entries for three turns
-      When the sweep runs until its topic is empty
-      Then each turn deletes at most its limit
+      Given more than 128 expired entries across projects where destructive cleanup is permitted
+      When the sweep completes its pass
+      Then each turn examines at most 128 project entry rows and deletes at most 128 actual entry rows
+      And all eligible rows in the pass are deleted
+
+    Scenario: The first sweep page contains no eligible rows
+      Given the first 128 project entry rows are ineligible or shared-protected
+      And later rows are eligible
+      When the sweep runs both pages
+      Then the first turn advances the cursor without deleting a row
+      And a later turn deletes the eligible rows
+      And every protected row remains
 
     Scenario: Extraction reads the shared index
       Given more shared entries than one read may take
@@ -80,24 +95,68 @@ Feature: All background work goes through a two-lane executor
       When the drain runs until the failing row reaches its attempt limit
       Then the failing row is parked and the other row is done
 
-  Rule: A priority write is embedded first
+    Scenario: A duplicate arrives during the third failing turn
+      Given a coalesced request has failed twice
+      When its third turn fails after another trigger submits the same request
+      Then no retry or pending duplicate remains for that request
+      And a later trigger can start a fresh request
+
+  Rule: Lane 1 visits priority before backlog in each round
 
     Scenario: A memory is added behind a large backlog
       Given 10000 rows wait for an embedding
-      When an agent adds a memory with several chunks
-      Then those chunks are embedded in the next drain turn
+      When an agent adds a memory with several chunks just after the priority visit
+      Then its pending chunks are selected at the next priority visit before that round's backlog
+      And the foreground chunk is not embedded twice
 
   Rule: A maintenance job runs as one request at a time
 
-    Scenario: A vacuum is due
-      Given 4 hours have passed since the last vacuum
+    Scenario: The default vacuum cadence elapses
+      Given no configured vacuum interval and 4 hours have passed since the last regular vacuum
       When lane 2 takes the maintenance request
-      Then the vacuum runs once and no embedding turn starts until it ends
+      Then the vacuum runs once
+
+    Scenario: The operator configured a longer vacuum interval
+      Given a vacuum interval of 1 day and 4 hours have passed since the last regular vacuum
+      When lane 2 checks whether the vacuum is due
+      Then no vacuum turn is due
+
+    Scenario: A vacuum job waits for an active turn
+      Given lane 1 has an active turn and more requests are queued
+      When lane 2 takes the regular vacuum or vector-table reclaim request
+      Then the active turn finishes before the vacuum job starts
+      And no new lane 1 turn starts before the job exits
+      And pending lane 1 work resumes after the job exits
+
+    Scenario: Lane 1 receives work while a vacuum job runs
+      Given lane 2 has closed lane 1 admission for a vacuum job
+      When a lane 1 request arrives
+      Then the request waits for the job to exit
+      And the job releases the pause on success, failure or cancellation
 
     Scenario: A model migration is requested
       Given a user starts a model migration
       When lane 1 is free
       Then the migration runs there
+
+  Rule: A tool call waits outside the executor for its scheduled result
+
+    Scenario: A manual cleanup needs multiple sweep turns
+      Given a caller requests cleanup for a project that needs multiple pages
+      When the executor runs those pages with other topic turns between them
+      Then the caller receives the full candidates and deleted hashes after the final turn
+      And a dry run through the same pages returns candidates and performs no deletions
+
+    Scenario: A sharing call needs multiple extraction turns
+      Given a sharing call needs more than one bounded read
+      When the executor completes the operation
+      Then the caller receives the existing sharing result
+
+    Scenario: A scheduled operation cannot complete
+      Given a tool caller submits an operation for execution
+      When the queue refuses it, the operation fails terminally, the caller cancels or the host shuts down
+      Then the caller receives the corresponding error or cancellation
+      And no completion remains pending
 
   Rule: A full digest topic loses no file
 
@@ -125,16 +184,25 @@ Feature: All background work goes through a two-lane executor
     Scenario: A task is running when the server stops
       Given a task whose turn does not return on its own
       When the server stops
-      Then shutdown ends within 10 seconds and the log flush runs last
+      Then the host stops waiting within 10 seconds
+      And a final log flush runs last if the sink and time remain available
+
+    Scenario: A regular flush still owns the sink at the deadline
+      Given a regular log flush has not returned
+      When the host shutdown budget expires
+      Then shutdown records a skipped final attempt and stops waiting
+      And only the original flush owns the sink
 
     Scenario: A job is stopped part way
       Given a job that is cancelled by shutdown part way
       When the server starts again
       Then the job is not marked done and runs again with the same result
 
-  Rule: Logs survive a long turn
+  Rule: Log flushes recover a blocked lane within the buffer and turn limits
 
-    Scenario: Lane 2 is busy for a long time
-      Given a vacuum that keeps lane 2 busy
-      When the server writes 10000 log lines
-      Then no log line is dropped
+    Scenario: Lane 2 resumes after a burst of 10000 logs
+      Given an empty 16384-entry default log buffer and a vacuum that keeps lane 2 busy
+      When the server writes 10000 distinct log records and lane 2 resumes with a writable log store
+      Then each record reaches storage exactly once and the dropped-record count stays zero
+      And each flush turn takes at most 2000 rows and requests a follow-up when more remain
+      And lane 2 advances to the next topic between flush turns
