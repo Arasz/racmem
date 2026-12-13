@@ -84,7 +84,8 @@ public sealed class MemorySchemaDdlStatementCountTests
         // idx_log_entries_level_time and idx_log_aggregates_bucket.
         // +2 the ADR-0168 watch_files.mtime ensure, the same shape as ADR-0121's size add: one
         // pragma_table_info probe traced twice, and no ALTER on a bank the block just created.
-        CountDdl(statements).ShouldBe(117, Report(statements));
+        // +3 idx_entries_source_file: the column probe traced twice, then CREATE INDEX IF NOT EXISTS.
+        CountDdl(statements).ShouldBe(120, Report(statements));
     }
 
     private static async Task<List<string>> TraceAsync(SqliteConnection connection)

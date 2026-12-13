@@ -748,6 +748,10 @@ internal static class MemorySchema
 
                                           """;
 
+    /// <summary>Kept out of <see cref="Ddl" />: the column it indexes is added by a ladder step on the oldest banks.</summary>
+    private const string SourceFileIndexDdl =
+        "CREATE INDEX IF NOT EXISTS idx_entries_source_file ON entries(source_file) WHERE source_file IS NOT NULL";
+
     /// <summary>
     ///     First 32 bits of SHA-256(<see cref="Ddl" />), stored in <c>PRAGMA application_id</c>
     ///     (ADR-0075) to gate the <see cref="Ddl" /> block without a <see cref="CurrentVersion" />
@@ -781,7 +785,7 @@ internal static class MemorySchema
     private static int ComputeSchemaDigest()
     {
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(Encoding.UTF8.GetBytes(Ddl), hash);
+        SHA256.HashData(Encoding.UTF8.GetBytes(Ddl + SourceFileIndexDdl), hash);
         return BinaryPrimitives.ReadInt32BigEndian(hash);
     }
 
@@ -861,6 +865,7 @@ internal static class MemorySchema
             await using var command = connection.CreateCommand();
             command.CommandText = Ddl;
             await command.ExecuteNonQueryAsync(cancellationToken);
+            await EnsureSourceFileIndexAsync(connection, cancellationToken);
 
             // Not folded into the Ddl string: unlike CREATE/DROP ... IF [NOT] EXISTS there, a
             // bare ALTER TABLE ADD COLUMN is not idempotent under two connections racing the same
@@ -1961,6 +1966,7 @@ internal static class MemorySchema
                     CREATE INDEX idx_entries_workspace ON entries(workspace_id);
                     CREATE INDEX idx_entries_embed_state ON entries(embed_state, project_id);
                     CREATE INDEX idx_entries_source_id ON entries(source_id);
+                    CREATE INDEX idx_entries_source_file ON entries(source_file) WHERE source_file IS NOT NULL;
                     """,
                     cancellationToken: cancellationToken));
 
@@ -2514,6 +2520,17 @@ internal static class MemorySchema
         if (digest != SchemaDigest)
         {
             await EnsureAsync(connection, cancellationToken);
+        }
+    }
+
+    private static async Task EnsureSourceFileIndexAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        var hasColumn = await connection.ExecuteScalarAsync<long>(new CommandDefinition(
+            "SELECT count(*) FROM pragma_table_info('entries') WHERE name = 'source_file'",
+            cancellationToken: cancellationToken));
+        if (hasColumn > 0)
+        {
+            await connection.ExecuteAsync(new CommandDefinition(SourceFileIndexDdl, cancellationToken: cancellationToken));
         }
     }
 

@@ -1647,6 +1647,7 @@ public sealed class MemorySchemaVersionTests
         (await IndexExistsAsync(connection, "uq_entries_committed_bucket")).ShouldBeTrue();
         (await IndexExistsAsync(connection, "uq_entries_workspace_bucket")).ShouldBeTrue();
         (await IndexExistsAsync(connection, "idx_entries_source_id")).ShouldBeTrue();
+        (await IndexExistsAsync(connection, "idx_entries_source_file")).ShouldBeTrue();
 
         // Triggers still fire after the rebuild: a fresh insert is indexed by entries_fts_ai...
         var freshId = await InsertEntryAsync(connection, "h-fresh", "fresh.md", scope: "project", projectId: "acme", workspaceId: null);

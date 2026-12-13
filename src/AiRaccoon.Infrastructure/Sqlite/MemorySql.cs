@@ -965,6 +965,13 @@ internal static class MemorySql
          LIMIT 1
          """;
 
+    /// <summary>The rows of a file's position partition that are not its own: notes citing it.</summary>
+    public static readonly string SelectCitingRows = $"""
+                                                      SELECT id, chunk_index FROM entries
+                                                      WHERE source_file = @path AND path IS NOT @path
+                                                        AND ({ContextKeyExpression("")}) = ({ContextKeyExpression("@")})
+                                                      """;
+
     // Chunk-column maintenance (docs/plans/2026-08-08-search-knn-perf.md §3.3, GH #371): total_chunks
     // is a pure count, always safe to refresh; chunk_index is filled ONLY where it is still the -1
     // "unknown" sentinel (id order is a best-effort fallback for a row nothing has positioned yet) —
