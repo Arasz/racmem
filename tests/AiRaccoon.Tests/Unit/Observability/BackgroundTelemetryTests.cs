@@ -242,7 +242,7 @@ public sealed class BackgroundTelemetryTests
 
     /// <summary>
     ///     #548 review, B1: calling RecordRows AFTER the scope's one measurement was already claimed
-    ///     used to silently drop the row count (the exact bug that shipped in EmbedDrainService).
+    ///     used to silently drop the row count (the exact bug that shipped in EmbedDrainTask).
     ///     Now it throws, so a future ordering mistake fails loudly instead of just losing data.
     /// </summary>
     [Fact]

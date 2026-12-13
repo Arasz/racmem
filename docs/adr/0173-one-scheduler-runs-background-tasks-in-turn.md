@@ -26,8 +26,10 @@ duration and one `RunAsync` that returns the units still waiting.
 Services move one per release. Sweep moves first. The heavy maintenance pass stays outside until lag figures
 exist. The 15 s maintenance poll does not move before maintenance jobs have a single-flight guard.
 
-Signals that wake a task early, and a shared limit for parallel work inside a task, arrive with the first
-task that needs them (the embed drain).
+The embed drain is a task with a signal (`ISignalledTask`): the scheduler waits for the clock or for the
+embed pump, whichever is first, so a new write is embedded without waiting for an interval. The drain returns
+no waiting count; a pass that used its whole row budget signals itself again. A shared limit for parallel
+work inside a task waits for a task that runs work in parallel.
 
 ## Options not chosen
 
@@ -41,3 +43,4 @@ task that needs them (the embed drain).
 
 - A long task delays every task after it. That is why the slow ones move last.
 - Each moved service must keep its cadence and its tests.
+- Embedding of a new write waits for a running sweep, extraction or poll turn to end.

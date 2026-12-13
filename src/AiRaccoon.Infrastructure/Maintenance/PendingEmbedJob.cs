@@ -7,7 +7,7 @@ using Microsoft.Data.Sqlite;
 namespace AiRaccoon.Infrastructure.Maintenance;
 
 /// <summary>
-///     Signals the embed topic's single consumer (<see cref="EmbedDrainService" />, WP11-B2) when
+///     Signals the embed topic's single consumer (<see cref="EmbedDrainTask" />, WP11-B2) when
 ///     a write, a watch digest, or a repair (e.g. `repair reingest`) left
 ///     `embed_state = 'pending'` (.NET-F1) — it no longer drains inline itself. On-demand, like
 ///     <see cref="ModelMigrationJob" />: <see cref="HasWorkAsync" /> is the only gate, so a bank
@@ -42,7 +42,7 @@ public sealed class PendingEmbedJob(IEntryEmbedder embedder, IEventPump<EmbedDra
     ///     Signals the embed topic instead of embedding inline (WP11-B2): two overlapping passes —
     ///     the heavy pass and the 15s on-demand poll both call <see cref="MaintenanceJobRunner.RunDueAsync" />
     ///     — used to both select and embed the same rows; now the second signal coalesces away and
-    ///     <see cref="EmbedDrainService" />'s single reader drains once.
+    ///     <see cref="EmbedDrainTask" />'s single reader drains once.
     /// </summary>
     public ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {

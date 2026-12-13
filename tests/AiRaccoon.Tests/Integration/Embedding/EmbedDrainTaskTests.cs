@@ -36,12 +36,12 @@ public sealed class EmbedDrainServiceTests : IDisposable
 
     public void Dispose() => TestData.DeleteTempRoot(_dataRoot);
 
-    private EmbedDrainService NewService(IEventPump<EmbedDrainRequest> pump, IEntryEmbedder? entry = null,
+    private EmbedDrainTask NewService(IEventPump<EmbedDrainRequest> pump, IEntryEmbedder? entry = null,
         ICodeEmbedder? code = null) =>
         new(pump, _factory, entry ?? new RecordingEntryEmbedder(), code ?? new RecordingCodeEmbedder(),
             new SqliteSettingsStore(_factory), new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System),
             TimeProvider.System,
-            TestTelemetry.None, NullLogger<EmbedDrainService>.Instance);
+            TestTelemetry.None, NullLogger<EmbedDrainTask>.Instance);
 
     /// <summary>E1.</summary>
     [RetryFact]
@@ -52,13 +52,14 @@ public sealed class EmbedDrainServiceTests : IDisposable
         var service = NewService(pump, entry: entry);
 
         using var cts = new CancellationTokenSource();
-        var run = service.StartAsync(cts.Token);
+        var serviceScheduler = TestData.ScheduleAlone(service);
+        var run = serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory)).ShouldBeTrue();
         (await service.Drains.WaitAsync(1, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue();
 
         entry.Calls.ShouldHaveSingleItem().ShouldBe(BankMaintenanceConfigKeys.DefaultEmbedRowsPerRun);
         run.IsFaulted.ShouldBeFalse();
-        await service.StopAsync(TestContext.Current.CancellationToken);
+        await serviceScheduler.StopAsync(TestContext.Current.CancellationToken);
     }
 
     /// <summary>E2: ten enqueues while a drain is held open coalesce to at most one further pass.</summary>
@@ -77,7 +78,8 @@ public sealed class EmbedDrainServiceTests : IDisposable
         var service = NewService(pump, entry: entry);
 
         using var cts = new CancellationTokenSource();
-        var run = service.StartAsync(cts.Token);
+        var serviceScheduler = TestData.ScheduleAlone(service);
+        var run = serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory)).ShouldBeTrue();
         await entered.Task.WaitAsync(SignalTimeout, TestContext.Current.CancellationToken);
 
@@ -92,7 +94,7 @@ public sealed class EmbedDrainServiceTests : IDisposable
 
         entry.Calls.Count.ShouldBeLessThanOrEqualTo(2);
         run.IsFaulted.ShouldBeFalse();
-        await service.StopAsync(TestContext.Current.CancellationToken);
+        await serviceScheduler.StopAsync(TestContext.Current.CancellationToken);
     }
 
     /// <summary>E3: a fake records the max observed concurrent entrants across BOTH corpora — the
@@ -114,7 +116,8 @@ public sealed class EmbedDrainServiceTests : IDisposable
         var service = NewService(pump, entry, code);
 
         using var cts = new CancellationTokenSource();
-        var run = service.StartAsync(cts.Token);
+        var serviceScheduler = TestData.ScheduleAlone(service);
+        var run = serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory)).ShouldBeTrue();
         await entered.Task.WaitAsync(SignalTimeout, TestContext.Current.CancellationToken);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Code)).ShouldBeTrue();
@@ -126,7 +129,7 @@ public sealed class EmbedDrainServiceTests : IDisposable
         entry.Calls.ShouldHaveSingleItem();
         code.Calls.ShouldHaveSingleItem();
         run.IsFaulted.ShouldBeFalse();
-        await service.StopAsync(TestContext.Current.CancellationToken);
+        await serviceScheduler.StopAsync(TestContext.Current.CancellationToken);
     }
 
     /// <summary>E4.</summary>
@@ -138,7 +141,8 @@ public sealed class EmbedDrainServiceTests : IDisposable
         var service = NewService(pump, entry: entry);
 
         using var cts = new CancellationTokenSource();
-        var run = service.StartAsync(cts.Token);
+        var serviceScheduler = TestData.ScheduleAlone(service);
+        var run = serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory)).ShouldBeTrue();
         (await service.Drains.WaitAsync(1, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue();
 
@@ -147,7 +151,7 @@ public sealed class EmbedDrainServiceTests : IDisposable
 
         entry.Calls.Count.ShouldBe(2);
         run.IsFaulted.ShouldBeFalse("a per-pass exception must never fault the hosted service");
-        await service.StopAsync(TestContext.Current.CancellationToken);
+        await serviceScheduler.StopAsync(TestContext.Current.CancellationToken);
     }
 
     /// <summary>E5 (WP1, docs/work/records/indexed/2026-08-23-post-delta-4-plan.md): a partial-budget drain does
@@ -161,14 +165,15 @@ public sealed class EmbedDrainServiceTests : IDisposable
         var service = NewService(pump, entry: entry);
 
         using var cts = new CancellationTokenSource();
-        var run = service.StartAsync(cts.Token);
+        var serviceScheduler = TestData.ScheduleAlone(service);
+        var run = serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory)).ShouldBeTrue();
         (await service.Drains.WaitAsync(1, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue();
 
         pump.DrainUpTo(1).ShouldBeEmpty("a partial-budget drain must not queue its own next pass");
         pump.EnqueuedCount.ShouldBe(1);
         run.IsFaulted.ShouldBeFalse();
-        await service.StopAsync(TestContext.Current.CancellationToken);
+        await serviceScheduler.StopAsync(TestContext.Current.CancellationToken);
     }
 
     /// <summary>

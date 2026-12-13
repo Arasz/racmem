@@ -15,7 +15,7 @@ namespace AiRaccoon.Tests.Integration.Embedding;
 /// <summary>
 ///     WP1 (docs/work/records/indexed/2026-08-23-post-delta-4-plan.md WP12-B): a drain pass that consumes a full
 ///     row budget means the backlog isn't necessarily empty, so the drain re-signals its own topic
-///     instead of waiting out the 15s on-demand poll (<see cref="EmbedDrainService.DrainOnceAsync" />).
+///     instead of waiting out the 15s on-demand poll (<see cref="EmbedDrainTask.DrainOnceAsync" />).
 ///     <see cref="ICodeEmbedder.EmbedPendingBatchAsync" />'s count reflects rows whose UPDATE
 ///     landed, so a full budget is real progress and the re-signal cannot spin.
 /// </summary>
@@ -36,12 +36,12 @@ public sealed class EmbedDrainContinuousTests : IDisposable
 
     public void Dispose() => TestData.DeleteTempRoot(_dataRoot);
 
-    private EmbedDrainService NewService(IEventPump<EmbedDrainRequest> pump, ICodeEmbedder code,
-        ILogger<EmbedDrainService>? logger = null) =>
+    private EmbedDrainTask NewService(IEventPump<EmbedDrainRequest> pump, ICodeEmbedder code,
+        ILogger<EmbedDrainTask>? logger = null) =>
         new(pump, _factory, new NoOpEntryEmbedder(), code, new SqliteSettingsStore(_factory),
             new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System), TimeProvider.System,
             TestTelemetry.None,
-            logger ?? NullLogger<EmbedDrainService>.Instance);
+            logger ?? NullLogger<EmbedDrainTask>.Instance);
 
     /// <summary>For a clean backlog (an exact multiple of the row budget), one signal drains it in
     /// N passes: the first two passes each consume exactly the full row budget and re-signal
@@ -55,7 +55,8 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         var service = NewService(pump, code);
 
         using var cts = new CancellationTokenSource();
-        await service.StartAsync(cts.Token);
+        var serviceScheduler = TestData.ScheduleAlone(service);
+        await serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Code)).ShouldBeTrue();
 
         (await service.Drains.WaitAsync(3, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue(
@@ -68,8 +69,8 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         ], "the row budget passed as `limit` is re-read and re-applied on every pass, including the one that returns fewer rows than it asked for");
         pump.EnqueuedCount.ShouldBe(3, "the original signal plus one self re-signal per full-budget pass");
         pump.CoalescedCount.ShouldBe(0, "each self re-signal fires only after the prior item was taken, so nothing collides");
-        await service.StopAsync(TestContext.Current.CancellationToken);
-        service.ExecuteTask!.IsFaulted.ShouldBeFalse("a per-pass exception must never fault the hosted service");
+        await serviceScheduler.StopAsync(TestContext.Current.CancellationToken);
+        serviceScheduler.ExecuteTask!.IsFaulted.ShouldBeFalse("a per-pass exception must never fault the hosted service");
     }
 
     /// <summary>A pass that returns fewer rows than the budget must not re-signal — the backlog is
@@ -82,15 +83,16 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         var service = NewService(pump, code);
 
         using var cts = new CancellationTokenSource();
-        await service.StartAsync(cts.Token);
+        var serviceScheduler = TestData.ScheduleAlone(service);
+        await serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Code)).ShouldBeTrue();
 
         (await service.Drains.WaitAsync(1, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue();
 
         pump.DrainUpTo(1).ShouldBeEmpty("a partial-budget pass must not queue its own next signal");
         pump.EnqueuedCount.ShouldBe(1);
-        await service.StopAsync(TestContext.Current.CancellationToken);
-        service.ExecuteTask!.IsFaulted.ShouldBeFalse("a per-pass exception must never fault the hosted service");
+        await serviceScheduler.StopAsync(TestContext.Current.CancellationToken);
+        serviceScheduler.ExecuteTask!.IsFaulted.ShouldBeFalse("a per-pass exception must never fault the hosted service");
     }
 
     /// <summary>
@@ -111,7 +113,8 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         var service = NewService(pump, code);
 
         using var cts = new CancellationTokenSource();
-        await service.StartAsync(cts.Token);
+        var serviceScheduler = TestData.ScheduleAlone(service);
+        await serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(request).ShouldBeTrue();
 
         (await service.Drains.WaitAsync(1, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue();
@@ -119,8 +122,8 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         pump.EnqueuedCount.ShouldBe(2, "the initial signal plus the fake's own mid-drain enqueue for the same corpus");
         pump.CoalescedCount.ShouldBe(1,
             "the production re-signal for that already-queued corpus must coalesce, not queue a second item");
-        await service.StopAsync(TestContext.Current.CancellationToken);
-        service.ExecuteTask!.IsFaulted.ShouldBeFalse("a per-pass exception must never fault the hosted service");
+        await serviceScheduler.StopAsync(TestContext.Current.CancellationToken);
+        serviceScheduler.ExecuteTask!.IsFaulted.ShouldBeFalse("a per-pass exception must never fault the hosted service");
     }
 
     /// <summary>
@@ -135,18 +138,19 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         var pump = TestData.NewEmbedDrainPump();
         var request = new EmbedDrainRequest(EmbedCorpus.Code);
         var code = new SelfEnqueuingCodeEmbedder(pump, request, BankMaintenanceConfigKeys.DefaultEmbedRowsPerRun);
-        var logger = new FakeLogger<EmbedDrainService>();
+        var logger = new FakeLogger<EmbedDrainTask>();
         var service = NewService(pump, code, logger);
 
         using var cts = new CancellationTokenSource();
-        await service.StartAsync(cts.Token);
+        var serviceScheduler = TestData.ScheduleAlone(service);
+        await serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(request).ShouldBeTrue();
 
         (await service.Drains.WaitAsync(1, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue();
 
         logger.Collector.GetSnapshot().Count(r => r.Id.Id == 1007)
             .ShouldBe(1, "the dropped self re-signal must be visible, not silently swallowed");
-        await service.StopAsync(TestContext.Current.CancellationToken);
+        await serviceScheduler.StopAsync(TestContext.Current.CancellationToken);
     }
 
     /// <summary>Returns a scripted sequence of row counts, one per call (the last value repeats

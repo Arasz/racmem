@@ -3,6 +3,7 @@ using AiRaccoon.Hosting.Common;
 using AiRaccoon.Hosting.Watchdog;
 using AiRaccoon.Infrastructure.Degradation;
 using AiRaccoon.Infrastructure.Extraction;
+using AiRaccoon.Infrastructure.Embedding;
 using AiRaccoon.Infrastructure.Maintenance;
 using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Setup;
@@ -156,6 +157,7 @@ public class McpServerSetupHostTests : IAsyncLifetime
         declared.ShouldContain(typeof(SweepTask));
         declared.ShouldContain(typeof(ExtractionTask));
         declared.ShouldContain(typeof(MaintenancePollTask));
+        declared.ShouldContain(typeof(EmbedDrainTask));
         host.Services.GetServices<IBackgroundTask>().Select(t => t.GetType()).ShouldBe(declared, ignoreOrder: true);
     }
 

@@ -132,7 +132,7 @@ public sealed partial class EntryEmbedder(
             return false;
         }
 
-        using var pass = telemetry.Begin(EmbedDrainService.OperationName);
+        using var pass = telemetry.Begin(EmbedDrainTask.OperationName);
         var startedAt = timeProvider.GetTimestamp();
         var drained = 0;
         try
@@ -214,7 +214,7 @@ public sealed partial class EntryEmbedder(
             }
 
             // RecordRows MUST run before Succeeded() (#548 review, B1) — the same rule as
-            // EmbedDrainService.DrainOnceAsync: Succeeded() claims the scope's one measurement.
+            // EmbedDrainTask.DrainOnceAsync: Succeeded() claims the scope's one measurement.
             pass.RecordRows(drained);
             pass.Succeeded();
             reporter.PassFinished(logger, corpus, drained, timeProvider.GetElapsedTime(startedAt));

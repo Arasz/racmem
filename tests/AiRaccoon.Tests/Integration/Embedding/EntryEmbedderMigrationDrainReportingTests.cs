@@ -85,7 +85,7 @@ public sealed class EntryEmbedderMigrationDrainReportingTests : IDisposable
     [RetryFact]
     public async Task Drain_ExportsTheRowCountOnTheBackgroundRowsHistogram()
     {
-        using var probe = new BackgroundTelemetryProbe(EmbedDrainService.OperationName);
+        using var probe = new BackgroundTelemetryProbe(EmbedDrainTask.OperationName);
         await using var connection = await _factory.OpenBankAsync(Ct);
         await SeedPendingRowsAsync(connection, 5);
         await ConfigureProviderAsync(connection);

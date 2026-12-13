@@ -44,9 +44,7 @@ public sealed partial class BackgroundScheduler(
             var delay = slots.Min(s => s.DueAt) - timeProvider.GetUtcNow();
             if (delay > TimeSpan.Zero)
             {
-                var wait = Task.Delay(delay < LongestWait ? delay : LongestWait, timeProvider, stoppingToken);
-                Waits.Increment();
-                await wait;
+                await ParkAsync(slots, delay < LongestWait ? delay : LongestWait, stoppingToken);
             }
 
             var now = timeProvider.GetUtcNow();
@@ -55,6 +53,35 @@ public sealed partial class BackgroundScheduler(
                 await RunTurnAsync(slot, stoppingToken);
             }
         }
+    }
+
+    /// <summary>Waits for the next due time, or for work a signalled task reports.</summary>
+    private async Task ParkAsync(List<Slot> slots, TimeSpan delay, CancellationToken stoppingToken)
+    {
+        // Cancelled when the park ends, so the losing timer and waits do not pile up.
+        using var park = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var timer = Task.Delay(delay, timeProvider, park.Token);
+        var signals = new List<(Slot Slot, Task Work)>();
+        foreach (var slot in slots)
+        {
+            if (slot.Task is ISignalledTask signalled)
+            {
+                signals.Add((slot, signalled.WaitForWorkAsync(park.Token)));
+            }
+        }
+
+        Waits.Increment();
+        await Task.WhenAny(signals.Select(s => s.Work).Append(timer));
+        stoppingToken.ThrowIfCancellationRequested();
+        foreach (var (slot, work) in signals)
+        {
+            if (work.IsCompletedSuccessfully)
+            {
+                slot.DueAt = timeProvider.GetUtcNow();
+            }
+        }
+
+        await park.CancelAsync();
     }
 
     private async Task RunTurnAsync(Slot slot, CancellationToken stoppingToken)
