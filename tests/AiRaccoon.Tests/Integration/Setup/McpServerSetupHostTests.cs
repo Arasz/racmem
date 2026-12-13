@@ -143,21 +143,6 @@ public class McpServerSetupHostTests : IAsyncLifetime
         host.Services.GetService<IRuntimeSampler>().ShouldBeOfType<RuntimeMetricsSampler>();
     }
 
-    /// <summary>
-    ///     The long-lived inversion (P2/ADR-0020): the sole host is always long-lived, so the
-    ///     extraction loop is always registered — the deleted StdioOnlyHost_DoesNotRegister test
-    ///     asserted the opposite for a host shape that no longer exists.
-    /// </summary>
-    [RetryFact]
-    public void HttpHost_RegistersTheExtractionHostedService()
-    {
-        using var lease = LoopbackPort.Reserve();
-        var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
-
-        host.Services.GetServices<IHostedService>()
-            .ShouldContain(service => service is ExtractionHostedService);
-    }
-
     [RetryFact]
     public void HttpHost_RegistersEveryBackgroundTaskType()
     {
@@ -169,6 +154,7 @@ public class McpServerSetupHostTests : IAsyncLifetime
             .ToList();
 
         declared.ShouldContain(typeof(SweepTask));
+        declared.ShouldContain(typeof(ExtractionTask));
         host.Services.GetServices<IBackgroundTask>().Select(t => t.GetType()).ShouldBe(declared, ignoreOrder: true);
     }
 

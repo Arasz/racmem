@@ -1,40 +1,55 @@
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Maintenance;
+using AiRaccoon.Infrastructure.Scheduling;
 using AiRaccoon.Infrastructure.Sqlite;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace AiRaccoon.Infrastructure.Extraction;
 
 /// <summary>
-///     Background shared-extraction loop: while enabled, every interval it proposes or promotes
+///     Shared extraction on the background scheduler: while enabled, every turn proposes or promotes
 ///     each project's committed memories to the shared tier (dedup, idempotent, never delete).
 ///     Off by default, settings-driven, and best-effort per project.
 /// </summary>
-public sealed partial class ExtractionHostedService(
+public sealed partial class ExtractionTask(
     IMemoryStore store,
     ISharedExtractionRunner extraction,
     IPromotionQueue queue,
-    TimeProvider timeProvider,
     IOperationTelemetry telemetry,
-    ILogger<ExtractionHostedService> logger)
-    : BackgroundService
+    ILogger<ExtractionTask> logger)
+    : IBackgroundTask
 {
     /// <summary>Span name and `operation` tag of one extraction pass.</summary>
     internal const string OperationName = "extraction.pass";
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    public string Name => "extraction";
+
+    public int Order => 4;
+
+    public TimeSpan ExpectedDuration => TimeSpan.FromMinutes(5);
+
+    public ValueTask<TimeSpan> ReadIntervalAsync(CancellationToken cancellationToken) =>
+        new(ReadIntervalSafeAsync(cancellationToken));
+
+    /// <summary>One pass over every project; a failure is logged here and nothing is left waiting.</summary>
+    public async Task<long> RunAsync(CancellationToken cancellationToken)
     {
-        using var timer = new PeriodicTimer(await ReadIntervalSafeAsync(stoppingToken),
-            timeProvider);
-        await timer.RunTicksAsync(RunOnceAsync, OnPassFailed, stoppingToken,
-            readInterval: ReadIntervalSafeAsync);
+        try
+        {
+            await RunOnceAsync(cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            OnPassFailed(ex);
+        }
+
+        return 0;
     }
 
     /// <summary>Interval from settings with a default fallback: a store failure must not kill the loop.</summary>
     private Task<TimeSpan> ReadIntervalSafeAsync(CancellationToken cancellationToken) =>
-        BackgroundLoop.ReadOrFallbackAsync(ReadIntervalAsync,
+        BackgroundLoop.ReadOrFallbackAsync(ReadStoredIntervalAsync,
             TimeSpan.FromMinutes(ExtractionConfigKeys.DefaultIntervalMinutes), OnIntervalReadFailed,
             cancellationToken);
 
@@ -171,7 +186,7 @@ public sealed partial class ExtractionHostedService(
         return failures;
     }
 
-    private async Task<TimeSpan> ReadIntervalAsync(CancellationToken cancellationToken)
+    private async Task<TimeSpan> ReadStoredIntervalAsync(CancellationToken cancellationToken)
     {
         var minutes = ExtractionConfigKeys.ParseIntervalMinutes(
             await store.GetSettingAsync(ExtractionConfigKeys.IntervalMinutesGlobal, cancellationToken));
