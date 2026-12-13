@@ -36,7 +36,7 @@ public interface ICodeEmbedder
     ///     marked embedded, which can be less than the rows selected when a concurrent activation
     ///     (S1) or a poison row (S2) left some of them pending.
     /// </summary>
-    Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit, CancellationToken cancellationToken);
+    Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit, CancellationToken cancellationToken);
 
     /// <summary>
     ///     True only when a code engine is configured AND at least one `code_entries` row is

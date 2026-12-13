@@ -94,9 +94,34 @@ public sealed class CodeEmbedderPoisonLoggingTests : IAsyncLifetime
 
         var processed = await embedder.EmbedPendingBatchAsync(connection, 32, TestContext.Current.CancellationToken);
 
-        processed.ShouldBe(1);
+        processed.Embedded.ShouldBe(1);
         logger.Collector.GetSnapshot().ShouldNotContain(r => r.Level >= LogLevel.Warning,
             "a healthy drain must stay silent, or the signal is worth nothing");
+    }
+
+    [RetryFact]
+    public async Task EmbedPendingBatchAsync_EngineDown_ChargesNoRowAndFailsThePass()
+    {
+        var logger = new FakeLogger<CodeEmbedder>();
+        var service = new FakeCodeEmbeddingService();
+        var embedder = new CodeEmbedder(service, logger, new VecDimensionReconciler());
+        await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
+        await ActivateCodeModelAsync(connection);
+        await SeedHealthyCodeRowAsync(connection, id: 1);
+        await SeedHealthyCodeRowAsync(connection, id: 2);
+        service.OnGenerateAsync = () => throw new InvalidOperationException("engine down");
+
+        for (var pass = 0; pass < CodeCorpusSchema.MaxEmbedAttempts + 2; pass++)
+        {
+            await Should.ThrowAsync<InvalidOperationException>(() =>
+                embedder.EmbedPendingBatchAsync(connection, 32, TestContext.Current.CancellationToken));
+        }
+
+        (await connection.ExecuteScalarAsync<long>("SELECT max(embed_attempts) FROM code_entries")).ShouldBe(0);
+        logger.Collector.GetSnapshot().ShouldNotContain(r => r.Level >= LogLevel.Warning);
+        service.OnGenerateAsync = null;
+        (await embedder.EmbedPendingBatchAsync(connection, 32, TestContext.Current.CancellationToken))
+            .Embedded.ShouldBe(2);
     }
 
     private static FakeCodeEmbeddingService PoisonService()

@@ -103,19 +103,19 @@ public sealed class EmbedDrainTask(
             var raw = await settings.GetSettingAsync(BankMaintenanceConfigKeys.EmbedRowsPerRunGlobal, cancellationToken);
             var rowsPerRun = ResolveRowsPerRun(raw);
             await using var connection = await factory.OpenBankAsync(cancellationToken);
-            var drained = request.Corpus == EmbedCorpus.Code
+            var batch = request.Corpus == EmbedCorpus.Code
                 ? await codeEmbedder.EmbedPendingBatchAsync(connection, rowsPerRun, cancellationToken)
                 : await entryEmbedder.EmbedPendingBatchAsync(connection, rowsPerRun, cancellationToken);
 
+            var drained = batch.Embedded;
             if (drained > 0)
             {
                 pass.NoteWork();
             }
 
-            // A full row budget means the backlog may not be empty — EmbedPendingBatchAsync counts
-            // only rows whose UPDATE landed, so this is real progress and cannot spin once the
-            // corpus is actually exhausted. Re-signal instead of waiting out the 15s poll (WP1).
-            if (drained >= rowsPerRun && !pump.TryEnqueue(request))
+            // A full batch was read, so rows may wait behind it even when some of this one failed.
+            // Failed rows stop being selected after their third attempt, so this ends.
+            if (batch.Selected >= rowsPerRun && !pump.TryEnqueue(request))
             {
                 // Already queued (coalesced) or, in principle, capacity-dropped — either way the
                 // 15s poll still recovers it off the durable outbox, but this is worth seeing.

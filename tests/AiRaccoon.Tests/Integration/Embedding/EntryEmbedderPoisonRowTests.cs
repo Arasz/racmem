@@ -47,7 +47,7 @@ public sealed class EntryEmbedderPoisonRowTests : IDisposable
 
         var embedded = await embedder.EmbedPendingBatchAsync(connection, 32, Ct);
 
-        embedded.ShouldBe(2);
+        embedded.Embedded.ShouldBe(2);
         (await StateOfAsync(connection, good1)).ShouldBe("embedded");
         (await StateOfAsync(connection, good2)).ShouldBe("embedded");
         (await StateOfAsync(connection, poison)).ShouldBe("pending");
@@ -64,7 +64,7 @@ public sealed class EntryEmbedderPoisonRowTests : IDisposable
 
         var embedded = await embedder.EmbedPendingBatchAsync(connection, 32, Ct);
 
-        embedded.ShouldBe(0);
+        embedded.Embedded.ShouldBe(0);
         service.Calls.ShouldBeEmpty();
         (await StateOfAsync(connection, row)).ShouldBe("pending");
     }
@@ -86,7 +86,7 @@ public sealed class EntryEmbedderPoisonRowTests : IDisposable
         var callsBefore = embeddings.Calls.Count;
         var embedded = await embedder.EmbedPendingBatchAsync(connection, 32, Ct);
 
-        embedded.ShouldBe(0);
+        embedded.Embedded.ShouldBe(0);
         embeddings.Calls.Count.ShouldBe(callsBefore, "an abandoned row must not reach the generator again");
         (await StateOfAsync(connection, poison)).ShouldBe("pending", "abandoned, not falsely marked embedded");
         (await connection.ExecuteScalarAsync<bool>(new CommandDefinition(MemorySql.HasPendingEmbed, cancellationToken: Ct)))
@@ -167,7 +167,7 @@ public sealed class EntryEmbedderPoisonRowTests : IDisposable
         embeddings.EngineDown = false;
         var embedded = await embedder.EmbedPendingBatchAsync(connection, 32, Ct);
 
-        embedded.ShouldBe(2, "an outage is not the rows' fault: they must embed once the engine is back");
+        embedded.Embedded.ShouldBe(2, "an outage is not the rows' fault: they must embed once the engine is back");
     }
 
     [RetryFact]
@@ -220,7 +220,7 @@ public sealed class EntryEmbedderPoisonRowTests : IDisposable
         var logger = new FakeLogger<EntryEmbedder>();
         var embedder = NewEmbedder(new PoisonEmbeddingService(), logger);
 
-        (await embedder.EmbedPendingBatchAsync(connection, 32, Ct)).ShouldBe(1);
+        (await embedder.EmbedPendingBatchAsync(connection, 32, Ct)).Embedded.ShouldBe(1);
 
         logger.Collector.GetSnapshot().ShouldNotContain(r => r.Level >= LogLevel.Warning);
     }

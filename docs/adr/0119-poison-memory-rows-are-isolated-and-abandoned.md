@@ -94,3 +94,9 @@ thing that terminates, and it is the shape the code corpus already runs.
 - **Neutral.** The inline embed on `memory_write` and `memory_add_content` is unchanged. It still
   reports a generator failure to the caller, and the stored row stays pending for the drain, which
   now isolates it.
+
+## Amendment 2026-12-13
+
+The code corpus now follows the same outage rule. On the first row failure the code embedder probes the engine.
+If the probe fails, the pass fails and no row is charged. A full embed batch that was read now queues the next
+turn at once, so without the probe a short outage could abandon a whole backlog in seconds.
