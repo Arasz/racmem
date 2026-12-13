@@ -25,6 +25,8 @@ public sealed class NullEmbedDrainPump : IEventPump<EmbedDrainRequest>
 
     public Task WaitForItemAsync(CancellationToken cancellationToken) => Task.Delay(Timeout.Infinite, cancellationToken);
 
+    public bool IsQueued(EmbedDrainRequest item) => false;
+
     public void ApplyCapacity(int capacity)
     {
     }
