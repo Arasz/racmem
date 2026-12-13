@@ -10,6 +10,14 @@ Feature: One scheduler runs the server's background work
       When the scheduler runs a round
       Then the second task starts only after the first task has finished its turn
 
+  Rule: A maintenance job does not run twice at once
+
+    Scenario: The poll and the heavy pass meet
+      Given the heavy pass is running a job
+      When the poll finds the same job due
+      Then the poll waits for the heavy pass
+      And the job runs once
+
   Rule: Tasks run in their declared order
 
     Scenario: Tasks are registered in a different order than declared

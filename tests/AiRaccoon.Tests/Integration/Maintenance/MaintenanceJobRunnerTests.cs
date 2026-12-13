@@ -312,6 +312,56 @@ public sealed class MaintenanceJobRunnerTests : IDisposable
         row.LastRunAt.ShouldBe(Start.AddHours(2).ToUnixTimeSeconds());
     }
 
+    [RetryFact]
+    public async Task TwoPassesAtOnce_RunAJobOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var first = await OpenAsync();
+        await using var second = await OpenAsync();
+        var job = new GatedJob();
+        var runner = Runner(new NoOpMeasurementRecorder());
+
+        var running = runner.RunDueAsync(first, [job], ct);
+        await job.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var waiting = Task.Run(() => runner.RunDueAsync(second, [job], ct), ct);
+        var overlapped = await Task.WhenAny(job.EnteredTwice.Task, Task.Delay(TimeSpan.FromMilliseconds(500), ct)) ==
+                         job.EnteredTwice.Task;
+        job.Release.SetResult();
+        await running;
+        await waiting;
+
+        overlapped.ShouldBeFalse("a second pass started the job while the first still ran it");
+        job.Runs.ShouldBe(1);
+    }
+
+    private sealed class GatedJob : IMaintenanceJob
+    {
+        private int _runs;
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource EnteredTwice { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Runs => _runs;
+        public string Name => "gated";
+        public string DisplayName => "gated";
+        public TimeSpan? Interval => null;
+
+        public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _runs) == 1)
+            {
+                Entered.SetResult();
+            }
+            else
+            {
+                EnteredTwice.TrySetResult();
+            }
+
+            await Release.Task.WaitAsync(cancellationToken);
+            return false;
+        }
+    }
+
     /// <summary>
     ///     WP3 (#477): a completed run records `job.&lt;name&gt;.duration_ms`; the duration the runner
     ///     already computes at :71/:94 for the log line goes to the measurement recorder too, under
