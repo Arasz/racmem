@@ -3,6 +3,7 @@
   "notesRef": ".ai-badger/status-notes.json",
   "historyRef": ".ai-badger/status-history.json",
   "completedTasks": [
+    {"id": "air-embed-drain-reports-lag", "title": "The embed drain reports the rows still to embed as lag; slice 6 on feature/execution-scheduler", "pr": 1045, "finished": "2026-12-13"},
     {"id": "air-embed-drain-onto-scheduler", "title": "The embed drain runs on the scheduler, woken by its pump signal; slice 5 on feature/execution-scheduler", "pr": 1044, "finished": "2026-12-13"},
     {"id": "air-maintenance-poll-onto-scheduler", "title": "The 15 s maintenance poll runs on the scheduler and never waits behind a running pass; slice 4 on feature/execution-scheduler", "pr": 1043, "finished": "2026-12-13"},
     {"id": "air-extraction-pass-onto-scheduler", "title": "Extraction runs on the background scheduler after sweep; slice 3 on feature/execution-scheduler. Open: build-slow hung intermittently, cause unknown", "pr": 1042, "finished": "2026-12-13"},
