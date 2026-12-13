@@ -42,6 +42,10 @@ public sealed class ExtractionTaskTests
     private static BackgroundScheduler Scheduler(ExtractionTask task, FakeTimeProvider time) =>
         new([task], time, new NoMeasurements(), TestTelemetry.None, NullLogger<BackgroundScheduler>.Instance);
 
+    private static async Task WaitingAsync(BackgroundScheduler scheduler, int target) =>
+        (await scheduler.Waits.WaitAsync(target, TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken))
+        .ShouldBeTrue();
+
     private sealed class NoMeasurements : IMeasurementRecorder
     {
         public void Record(Measurement measurement) { }
@@ -320,16 +324,17 @@ public sealed class ExtractionTaskTests
         store.Candidates["acme"] = [Row("h1", null, "organic fact about beta")];
 
         using var cts = new CancellationTokenSource();
-        var run = Scheduler(service, time).StartAsync(cts.Token);
+        var scheduler = Scheduler(service, time);
+        var run = scheduler.StartAsync(cts.Token);
 
-        // The first advance may land before the timer exists; re-advance until a pass runs.
-        await AdvanceUntilAsync(time, TimeSpan.FromMinutes(30), () => queue.PromoteCalls.Count > 0,
-            TestContext.Current.CancellationToken);
+        // Each advance waits for the scheduler's timer, so none of them is lost.
+        await WaitingAsync(scheduler, 1);
+        time.Advance(TimeSpan.FromMinutes(30));
+        await WaitingAsync(scheduler, 2);
         queue.PromoteCalls.Count.ShouldBe(2); // 2 projects, one pass
 
-        // The timer is demonstrably live now, so one advance is one tick.
         time.Advance(TimeSpan.FromMinutes(30));
-        await WaitUntilAsync(() => queue.PromoteCalls.Count >= 4, TestContext.Current.CancellationToken);
+        await WaitingAsync(scheduler, 3);
         // Second pass proves the loop iterates.
         queue.PromoteCalls.Count.ShouldBe(4);
 
