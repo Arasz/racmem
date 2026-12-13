@@ -36,12 +36,32 @@ public sealed class EventPump<T>(PumpTopic topic) : IEventPump<T>
 
     public bool TryEnqueue(T item)
     {
-        if (_coalesce && !TryClaimCoalesceKey(item))
+        if (!_coalesce)
         {
-            Interlocked.Increment(ref _coalesced);
-            return false;
+            return Admit(item);
         }
 
+        // One lock from claim to rollback: a key is visible only while its item is queued.
+        lock (_coalesceGate)
+        {
+            if (!_inFlight.Add(item))
+            {
+                Interlocked.Increment(ref _coalesced);
+                return false;
+            }
+
+            var admitted = Admit(item);
+            if (!admitted)
+            {
+                _inFlight.Remove(item);
+            }
+
+            return admitted;
+        }
+    }
+
+    private bool Admit(T item)
+    {
         // Reserve a slot before writing so concurrent callers cannot both pass a stale
         // count-check and overflow the cap — the reservation itself is the cap enforcement
         // (MeasurementBuffer.cs's precedent, kept byte-for-byte).
@@ -49,7 +69,6 @@ public sealed class EventPump<T>(PumpTopic topic) : IEventPump<T>
         if (reserved > Volatile.Read(ref _capacity) || !_channel.Writer.TryWrite(item))
         {
             Interlocked.Decrement(ref _queued);
-            ReleaseCoalesceKey(item);
             Interlocked.Increment(ref _dropped);
             return false;
         }
@@ -82,14 +101,6 @@ public sealed class EventPump<T>(PumpTopic topic) : IEventPump<T>
     public async Task WaitForItemAsync(CancellationToken cancellationToken) => await _channel.Reader.WaitToReadAsync(cancellationToken);
 
     public void ApplyCapacity(int capacity) => Volatile.Write(ref _capacity, capacity);
-
-    private bool TryClaimCoalesceKey(T item)
-    {
-        lock (_coalesceGate)
-        {
-            return _inFlight.Add(item);
-        }
-    }
 
     private void ReleaseCoalesceKey(T item)
     {
