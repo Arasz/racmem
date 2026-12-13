@@ -22,6 +22,9 @@ public interface IEventPump<T>
     /// <summary>Items currently queued — the live fill, unlike the cumulative <see cref="DroppedCount" />.</summary>
     long QueuedCount { get; }
 
+    /// <summary>True when an item equal to a queued one is absorbed instead of queued again.</summary>
+    bool Coalesces { get; }
+
     /// <summary>False when at capacity (dropped) or already queued on a coalescing topic (coalesced). Never blocks, never throws.</summary>
     bool TryEnqueue(T item);
 

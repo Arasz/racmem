@@ -23,7 +23,7 @@ namespace AiRaccoon.Tests.Integration.Maintenance;
 ///     the maintenance machinery, not merely capable of draining if someone remembered to call it.
 ///     <para>
 ///         WP11-B2: <see cref="PendingEmbedJob" /> only signals now, so the first test also runs the
-///         real <see cref="EmbedDrainTask" /> consumer sharing the same pump — the production
+///         real <see cref="EmbedDrainTurn" /> consumer sharing the same pump — the production
 ///         wiring end to end, not just "the job enqueued something".
 ///     </para>
 /// </summary>
@@ -49,7 +49,7 @@ public sealed class PendingEmbedMaintenanceDrainTests : IDisposable
 
     /// <summary>
     ///     The fix, end to end: with PendingEmbedJob registered, the loop's own startup pass signals
-    ///     the embed topic — no restart, no 15s wait even — and EmbedDrainTask's single reader
+    ///     the embed topic — no restart, no 15s wait even — and EmbedDrainTurn's single reader
     ///     drains it, exactly as production wires them.
     /// </summary>
     [RetryFact]
@@ -61,14 +61,14 @@ public sealed class PendingEmbedMaintenanceDrainTests : IDisposable
         var entryEmbedder = TestData.CreateEntryEmbedder(new CountingEmbeddingService(), _modelMigrationLease, _time, new VecDimensionReconciler());
         var jobs = new IMaintenanceJob[] { new PendingEmbedJob(entryEmbedder, pump) };
         var maintenance = ServiceWith(jobs);
-        var drain = new EmbedDrainTask(pump, _factory, entryEmbedder, new FakeCodeEmbedder(),
+        var drain = new EmbedDrainTurn(pump, _factory, entryEmbedder, new FakeCodeEmbedder(),
             new SqliteSettingsStore(_factory), new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System),
             TimeProvider.System,
-            TestTelemetry.None, NullLogger<EmbedDrainTask>.Instance);
+            TestTelemetry.None, NullLogger<EmbedDrainTurn>.Instance);
 
         using var cts = new CancellationTokenSource();
         var maintenanceRun = maintenance.StartAsync(cts.Token);
-        var drainScheduler = TestData.ScheduleAlone(drain);
+        var drainScheduler = TestData.ExecuteAlone(drain);
         var drainRun = drainScheduler.StartAsync(cts.Token);
         await maintenance.Ticks.WaitAsync(1, TestContext.Current.CancellationToken);
         await drain.Drains.WaitAsync(1, TestContext.Current.CancellationToken);

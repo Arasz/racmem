@@ -15,7 +15,7 @@ namespace AiRaccoon.Tests.Integration.Embedding;
 /// <summary>
 ///     WP1 (docs/work/records/indexed/2026-08-23-post-delta-4-plan.md WP12-B): a drain pass that consumes a full
 ///     row budget means the backlog isn't necessarily empty, so the drain re-signals its own topic
-///     instead of waiting out the 15s on-demand poll (<see cref="EmbedDrainTask.DrainOnceAsync" />).
+///     instead of waiting out the 15s on-demand poll (<see cref="EmbedDrainTurn.DrainOnceAsync" />).
 ///     <see cref="ICodeEmbedder.EmbedPendingBatchAsync" />'s count reflects rows whose UPDATE
 ///     landed, so a full budget is real progress and the re-signal cannot spin.
 /// </summary>
@@ -36,12 +36,12 @@ public sealed class EmbedDrainContinuousTests : IDisposable
 
     public void Dispose() => TestData.DeleteTempRoot(_dataRoot);
 
-    private EmbedDrainTask NewService(IEventPump<EmbedDrainRequest> pump, ICodeEmbedder code,
-        ILogger<EmbedDrainTask>? logger = null) =>
+    private EmbedDrainTurn NewService(IEventPump<EmbedDrainRequest> pump, ICodeEmbedder code,
+        ILogger<EmbedDrainTurn>? logger = null) =>
         new(pump, _factory, new NoOpEntryEmbedder(), code, new SqliteSettingsStore(_factory),
             new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System), TimeProvider.System,
             TestTelemetry.None,
-            logger ?? NullLogger<EmbedDrainTask>.Instance);
+            logger ?? NullLogger<EmbedDrainTurn>.Instance);
 
     /// <summary>For a clean backlog (an exact multiple of the row budget), one signal drains it in
     /// N passes: the first two passes each consume exactly the full row budget and re-signal
@@ -55,7 +55,7 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         var service = NewService(pump, code);
 
         using var cts = new CancellationTokenSource();
-        var serviceScheduler = TestData.ScheduleAlone(service);
+        var serviceScheduler = TestData.ExecuteAlone(service);
         await serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Code)).ShouldBeTrue();
 
@@ -81,7 +81,7 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         var service = NewService(pump, new SequencedCodeEmbedder(1) { EngineDown = true });
 
         using var cts = new CancellationTokenSource();
-        var serviceScheduler = TestData.ScheduleAlone(service);
+        var serviceScheduler = TestData.ExecuteAlone(service);
         await serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Code)).ShouldBeTrue();
 
@@ -102,7 +102,7 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         var service = NewService(pump, code);
 
         using var cts = new CancellationTokenSource();
-        var serviceScheduler = TestData.ScheduleAlone(service);
+        var serviceScheduler = TestData.ExecuteAlone(service);
         await serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Code)).ShouldBeTrue();
 
@@ -122,7 +122,7 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         var service = NewService(pump, code);
 
         using var cts = new CancellationTokenSource();
-        var serviceScheduler = TestData.ScheduleAlone(service);
+        var serviceScheduler = TestData.ExecuteAlone(service);
         await serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Code)).ShouldBeTrue();
 
@@ -152,7 +152,7 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         var service = NewService(pump, code);
 
         using var cts = new CancellationTokenSource();
-        var serviceScheduler = TestData.ScheduleAlone(service);
+        var serviceScheduler = TestData.ExecuteAlone(service);
         await serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(request).ShouldBeTrue();
 
@@ -177,11 +177,11 @@ public sealed class EmbedDrainContinuousTests : IDisposable
         var pump = TestData.NewEmbedDrainPump();
         var request = new EmbedDrainRequest(EmbedCorpus.Code);
         var code = new SelfEnqueuingCodeEmbedder(pump, request, BankMaintenanceConfigKeys.DefaultEmbedRowsPerRun);
-        var logger = new FakeLogger<EmbedDrainTask>();
+        var logger = new FakeLogger<EmbedDrainTurn>();
         var service = NewService(pump, code, logger);
 
         using var cts = new CancellationTokenSource();
-        var serviceScheduler = TestData.ScheduleAlone(service);
+        var serviceScheduler = TestData.ExecuteAlone(service);
         await serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(request).ShouldBeTrue();
 

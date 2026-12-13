@@ -21,7 +21,7 @@ using AiRaccoon.Infrastructure.Embedding.Download;
 using AiRaccoon.Infrastructure.Embedding.Manifest;
 using AiRaccoon.Infrastructure.Ingestion;
 using AiRaccoon.Infrastructure.Options;
-using AiRaccoon.Infrastructure.Scheduling;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Sqlite;
 using AiRaccoon.Projects;
 using AiRaccoon.Setup;
@@ -135,7 +135,7 @@ public static class TestData
 
     /// <summary>
     ///     Drains every embed-topic request currently queued the same way
-    ///     <see cref="EmbedDrainTask" />'s own consumer would — one <c>DrainOnceAsync</c> pass per
+    ///     <see cref="EmbedDrainTurn" />'s own consumer would — one <c>DrainOnceAsync</c> pass per
     ///     queued item — without starting the hosted service. The one place tests share this instead
     ///     of hand-rolling a drain loop per file (a write leaves rows <c>pending</c> and enqueues;
     ///     nothing embeds until this runs).
@@ -144,10 +144,10 @@ public static class TestData
         IEventPump<EmbedDrainRequest> pump, IEntryEmbedder entryEmbedder, ICodeEmbedder? codeEmbedder = null,
         CancellationToken cancellationToken = default)
     {
-        var service = new EmbedDrainTask(pump, factory, entryEmbedder, codeEmbedder ?? new FakeCodeEmbedder(),
+        var service = new EmbedDrainTurn(pump, factory, entryEmbedder, codeEmbedder ?? new FakeCodeEmbedder(),
             new SqliteSettingsStore(factory), new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System),
             TimeProvider.System,
-            TestTelemetry.None, NullLogger<EmbedDrainTask>.Instance);
+            TestTelemetry.None, NullLogger<EmbedDrainTurn>.Instance);
         foreach (var request in pump.DrainUpTo(int.MaxValue))
         {
             await service.DrainOnceAsync(request, cancellationToken);
@@ -341,12 +341,13 @@ public static class TestData
     public static InfrastructureOptions CreateInfrastructureOptions(string dataRoot, string rid = "osx-arm64") => new() { DataRoot = dataRoot, Rid = rid, Scope = InstallScope.User };
 
     /// <summary>A background scheduler that runs only <paramref name="task" />.</summary>
-    public static BackgroundScheduler ScheduleAlone(IBackgroundTask task) => new([task], TimeProvider.System,
-        NoOpMeasurementRecorder.Instance, TestTelemetry.None, NullLogger<BackgroundScheduler>.Instance);
+    /// <summary>An executor whose only topic is the given turn, on lane 1.</summary>
+    public static Executor ExecuteAlone(ILaneTurn turn) => new(new ExecutorLanes([turn.CreateTopic()], []), [],
+        TestTelemetry.None, NullLogger<Executor>.Instance);
 
     /// <summary>The embed topic's pump, built with production's own shape (WP11-B2) — a fresh
     /// instance per test so pump counters never leak between tests.</summary>
-    public static IEventPump<EmbedDrainRequest> NewEmbedDrainPump() => new EventPump<EmbedDrainRequest>(new PumpTopic(EmbedDrainTask.PumpCeiling, EmbedDrainTask.PumpCapacity, Coalesce: true));
+    public static IEventPump<EmbedDrainRequest> NewEmbedDrainPump() => new EventPump<EmbedDrainRequest>(new PumpTopic(EmbedDrainTurn.PumpCeiling, EmbedDrainTurn.PumpCapacity, Coalesce: true));
 
     /// <summary>BundledModel with a null logger and a factory that never opens real connections; the model copy beside the test host makes EnsureAsync return all-present.</summary>
     /// <summary>The int8 all-MiniLM-L6-v2 the product bundled before ADR-0108, kept as a test asset for engine-mechanics tests.</summary>

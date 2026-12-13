@@ -22,6 +22,7 @@ using AiRaccoon.Infrastructure.Embedding;
 using AiRaccoon.Infrastructure.Embedding.Download;
 using AiRaccoon.Infrastructure.Embedding.Manifest;
 using AiRaccoon.Infrastructure.Encryption;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Extraction;
 using AiRaccoon.Infrastructure.Ingestion;
 using AiRaccoon.Infrastructure.Logging;
@@ -85,7 +86,7 @@ internal static partial class AppRegistrations
             // service that may still log, and the metrics sink after the log sink's loss count.
             services.RegisterMetricsServices();
             services.RegisterLogServices();
-            services.RegisterEmbedDrainTasks();
+            services.RegisterEmbedDrainTurn();
             services.RegisterPromotionQueue();
             services.RegisterWatchServices();
             services.RegisterSyncServices();
@@ -95,6 +96,8 @@ internal static partial class AppRegistrations
             services.RegisterObservabilityServices();
             services.RegisterExtractionServices();
             services.RegisterLongLivedBackgroundServices();
+            // Before bank maintenance: hosted services stop in reverse, so it stops first.
+            services.RegisterExecutor();
             services.RegisterBankMaintenanceBackgroundService();
         }
 
@@ -231,7 +234,16 @@ internal static partial class AppRegistrations
         ///     <see cref="SqliteMemoryStore" />) needs it wherever <see cref="RegisterCoreMemoryServices" />
         ///     runs, including the narrower CLI graph that never registers this hosted service.
         /// </summary>
-        private void RegisterEmbedDrainTasks() => services.AddSingleton<IBackgroundTask, EmbedDrainTask>();
+        private void RegisterEmbedDrainTurn() => services.AddSingleton<EmbedDrainTurn>();
+
+        /// <summary>The executor and the topics of its two lanes, in the order each lane visits them.</summary>
+        private void RegisterExecutor()
+        {
+            services.AddSingleton(static sp => new ExecutorLanes(
+                [sp.GetRequiredService<EmbedDrainTurn>().CreateTopic()],
+                []));
+            services.AddHostedService<Executor>();
+        }
 
         /// <summary>
         ///     The capped buffer and its best-effort recorder alone (WP11): every graph that
@@ -280,7 +292,7 @@ internal static partial class AppRegistrations
 
         /// <summary>
         ///     Also registers the embed topic's <see cref="IEventPump{T}" /> singleton (see
-        ///     <see cref="RegisterEmbedDrainTasks" />) — every caller of
+        ///     <see cref="RegisterEmbedDrainTurn" />) — every caller of
         ///     <see cref="RegisterCoreMemoryServices" /> constructs <see cref="FileIngestor" /> and
         ///     <see cref="SqliteMemoryStore" />, both of which require it whether or not this
         ///     process also runs the hosted drain consumer.
@@ -289,7 +301,7 @@ internal static partial class AppRegistrations
         {
             services.AddSingleton<IEventPump<EmbedDrainRequest>>(static _ =>
                 new EventPump<EmbedDrainRequest>(
-                    new PumpTopic(EmbedDrainTask.PumpCeiling, EmbedDrainTask.PumpCapacity, true)));
+                    new PumpTopic(EmbedDrainTurn.PumpCeiling, EmbedDrainTurn.PumpCapacity, true)));
             services.AddSingleton<O200kTokenizer>();
             services.AddSingleton<TokenCount>(static sp => sp.GetRequiredService<O200kTokenizer>().CountTokens);
             services.AddRequiredSingleton<IMarkdownChunker, MarkdownChunker>();

@@ -1,29 +1,39 @@
 using AiRaccoon.Core.EventPump;
+using AiRaccoon.Core.Memory;
+using AiRaccoon.Core.Metrics;
+using CommunityToolkit.Diagnostics;
 using Microsoft.Extensions.Logging;
 
 namespace AiRaccoon.Infrastructure.Execution;
 
 /// <summary>
-///     Binds one request queue to its turn. A failed turn puts the request back; the third failure drops it,
-///     and a copy sent meanwhile is skipped when it is drained.
+///     Binds one coalescing request queue to its turn. A failed turn puts the request back; the third failure
+///     drops it. A null recorder means the turn records its own lag.
 /// </summary>
 public sealed partial class LaneTopic<TRequest>(
     string name,
     IEventPump<TRequest> pump,
     Func<TRequest, CancellationToken, Task> run,
+    TimeSpan expectedDuration,
+    TimeProvider timeProvider,
+    IMeasurementRecorder? recorder,
     ILogger logger) : ILaneTopic
     where TRequest : notnull
 {
+    private readonly IEventPump<TRequest> _pump = Coalescing(pump);
+
     internal const int MaxAttempts = 3;
 
     // Only the lane that owns this topic reads or writes it.
     private readonly Dictionary<TRequest, int> _failures = [];
 
-    public Task WaitForRequestAsync(CancellationToken cancellationToken) => pump.WaitForItemAsync(cancellationToken);
+    public Type RequestType => typeof(TRequest);
+
+    public Task WaitForRequestAsync(CancellationToken cancellationToken) => _pump.WaitForItemAsync(cancellationToken);
 
     public async Task<bool> RunOneAsync(CancellationToken cancellationToken)
     {
-        if (pump.DrainUpTo(1) is not [var request])
+        if (_pump.DrainUpTo(1) is not [var request])
         {
             return false;
         }
@@ -34,6 +44,7 @@ public sealed partial class LaneTopic<TRequest>(
             return true;
         }
 
+        var start = timeProvider.GetTimestamp();
         try
         {
             await run(request, cancellationToken);
@@ -44,7 +55,25 @@ public sealed partial class LaneTopic<TRequest>(
             Retry(request, ex);
         }
 
+        Report(timeProvider.GetElapsedTime(start));
         return true;
+    }
+
+    private static IEventPump<TRequest> Coalescing(IEventPump<TRequest> pump)
+    {
+        Guard.IsTrue(pump.Coalesces, nameof(pump), "A lane topic needs a queue that coalesces equal requests.");
+        return pump;
+    }
+
+    private void Report(TimeSpan elapsed)
+    {
+        if (elapsed > expectedDuration)
+        {
+            Log.TurnOverran(logger, name, elapsed.TotalSeconds, expectedDuration.TotalSeconds);
+        }
+
+        recorder?.Record(new Measurement($"{MetricsConfigKeys.SchedulerMetricPrefix}{name}.lag", MeasurementKind.Gauge,
+            _pump.QueuedCount > 0 ? 1 : 0, "count", timeProvider.GetUtcNow(), MetricsConfigKeys.SelfMetricsProjectId));
     }
 
     private void Retry(TRequest request, Exception exception)
@@ -53,7 +82,7 @@ public sealed partial class LaneTopic<TRequest>(
         if (failures < MaxAttempts)
         {
             Log.TurnFailed(logger, name, failures, exception);
-            if (pump.TryEnqueue(request) || pump.IsQueued(request))
+            if (_pump.TryEnqueue(request) || _pump.IsQueued(request))
             {
                 _failures[request] = failures;
             }
@@ -67,7 +96,7 @@ public sealed partial class LaneTopic<TRequest>(
         }
 
         Log.RequestDropped(logger, name, failures, exception);
-        if (pump.IsQueued(request))
+        if (_pump.IsQueued(request))
         {
             _failures[request] = MaxAttempts;
         }
@@ -89,5 +118,10 @@ public sealed partial class LaneTopic<TRequest>(
         [LoggerMessage(EventId = 543, Level = LogLevel.Error,
             Message = "Request {Topic} lost: retry refused, queue full, after {Attempts} failures")]
         public static partial void RetryRefused(ILogger logger, string topic, int attempts, Exception exception);
+
+        [LoggerMessage(EventId = 544, Level = LogLevel.Warning,
+            Message = "Request {Topic} took {ElapsedSeconds} s, expected {ExpectedSeconds} s")]
+        public static partial void TurnOverran(ILogger logger, string topic, double elapsedSeconds,
+            double expectedSeconds);
     }
 }

@@ -4,7 +4,6 @@ using AiRaccoon.Infrastructure.Scheduling;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
-using System.Threading.Channels;
 using Xunit;
 
 namespace AiRaccoon.Tests.Unit.Scheduling;
@@ -243,81 +242,6 @@ public sealed class BackgroundSchedulerTests : IAsyncLifetime
         await AdvanceAsync(Hour, waits: 2);
 
         _telemetry.Opened.ShouldBe(0);
-    }
-
-    [Fact]
-    public async Task WorkQueuedBeforeStart_RunsWithoutWaitingForTheClock()
-    {
-        var task = new SignalledTask(_runs);
-        task.Signal();
-
-        await StartSignalledAsync(task);
-        await UntilAsync(() => _runs.Count == 1);
-
-        _runs.ShouldBe(["signalled"]);
-    }
-
-    [Fact]
-    public async Task ASignal_WakesTheScheduler_WithoutWaitingForTheClock()
-    {
-        var task = new SignalledTask(_runs);
-        await StartSignalledAsync(task);
-        await AdvanceAsync(TimeSpan.Zero, waits: 1);
-        _runs.ShouldBeEmpty();
-
-        task.Signal();
-        await AdvanceAsync(TimeSpan.Zero, waits: 2);
-
-        _runs.ShouldBe(["signalled"]);
-    }
-
-    [Fact]
-    public async Task ASignalDuringATurn_CausesExactlyOneMoreRun()
-    {
-        var gate = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var task = new SignalledTask(_runs) { Gate = gate.Task };
-        await StartSignalledAsync(task);
-        task.Signal();
-        await UntilAsync(() => _runs.Count == 1);
-
-        task.Signal();
-        gate.SetResult(0);
-        await AdvanceAsync(TimeSpan.Zero, waits: 3);
-
-        _runs.ShouldBe(["signalled", "signalled"]);
-    }
-
-    private async Task StartSignalledAsync(SignalledTask task)
-    {
-        _scheduler = new BackgroundScheduler([task], _time, _recorder, _telemetry, _logger);
-        await _scheduler.StartAsync(TestContext.Current.CancellationToken);
-    }
-
-    private sealed class SignalledTask(List<string> runs) : ISignalledTask
-    {
-        private readonly Channel<int> _work = Channel.CreateUnbounded<int>();
-
-        public Task<long>? Gate { get; set; }
-
-        public string Name => "signalled";
-
-        public int Order => 1;
-
-        public TimeSpan ExpectedDuration => TimeSpan.FromHours(1);
-
-        public void Signal() => _work.Writer.TryWrite(0);
-
-        public async Task WaitForWorkAsync(CancellationToken cancellationToken) =>
-            await _work.Reader.WaitToReadAsync(cancellationToken);
-
-        public ValueTask<TimeSpan> ReadIntervalAsync(CancellationToken cancellationToken) => new(Hour);
-
-        public Task<long> RunAsync(CancellationToken cancellationToken)
-        {
-            _work.Reader.TryRead(out _);
-            runs.Add(Name);
-            return Gate ?? System.Threading.Tasks.Task.FromResult(0L);
-        }
     }
 
     private FakeTask Task(string name, int order) =>

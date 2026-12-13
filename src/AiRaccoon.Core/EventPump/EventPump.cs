@@ -26,6 +26,8 @@ public sealed class EventPump<T>(PumpTopic topic) : IEventPump<T>
     private long _enqueuedTotal;
     private long _queued;
 
+    public bool Coalesces => _coalesce;
+
     public long EnqueuedCount => Interlocked.Read(ref _enqueuedTotal);
 
     public long DroppedCount => Interlocked.Read(ref _dropped);

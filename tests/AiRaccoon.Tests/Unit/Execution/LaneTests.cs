@@ -16,7 +16,9 @@ public sealed class LaneTests
     private static EventPump<string> Pump() => new(new PumpTopic(16, 16, true));
 
     private static LaneTopic<string> Topic(string name, IEventPump<string> pump,
-        Func<string, CancellationToken, Task> run) => new(name, pump, run, NullLogger.Instance);
+        Func<string, CancellationToken, Task> run) =>
+        new(name, pump, run, TimeSpan.FromHours(1), TimeProvider.System, NoOpMeasurementRecorder.Instance,
+            NullLogger.Instance);
 
     [Fact]
     public async Task ALane_VisitsTopicsInDeclaredOrder_OneRequestEach_EvenWhenATurnQueuesMore()
@@ -91,6 +93,29 @@ public sealed class LaneTests
         pump.TryEnqueue("late");
 
         await done.Task.WaitAsync(Patience, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task ARequestSentDuringATurn_CausesExactlyOneMoreTurn()
+    {
+        var turns = 0;
+        var pump = Pump();
+        var topic = Topic("t", pump, (request, _) =>
+        {
+            if (++turns == 1)
+            {
+                pump.TryEnqueue(request);
+                pump.TryEnqueue(request);
+            }
+
+            return Task.CompletedTask;
+        });
+        pump.TryEnqueue("a");
+
+        await using var lane = Running.Start(new Lane([topic]));
+        await lane.IdleAsync(pump);
+
+        turns.ShouldBe(2);
     }
 
     [Fact]

@@ -11,7 +11,7 @@ namespace AiRaccoon.Tests.Unit.Embedding;
 
 /// <summary>
 ///     WP-P4-1 (docs/work/records/indexed/2026-08-26-doctor-parity-moe-p4-observability.md): the embed drain's
-///     log + metric surface moves out of <see cref="EmbedDrainTask" /> into one
+///     log + metric surface moves out of <see cref="EmbedDrainTurn" /> into one
 ///     <see cref="EmbedDrainReporter" /> that BOTH drain paths call. These tests pin the moved
 ///     surface's ids, levels, templates and series; the category pin lives in
 ///     EmbedDrainMetricsTests (J5 — FakeLogger&lt;T&gt; stamps its own category, so only a real

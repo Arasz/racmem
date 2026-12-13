@@ -33,7 +33,7 @@ namespace AiRaccoon.Tests.Integration.Maintenance;
 ///     <para>
 ///         WP11-B2: PendingEmbedJob no longer embeds inline, so "in the same pass" now means
 ///         "enqueued in the same pass" — the actual pending-&gt;embedded transition is
-///         EmbedDrainTask's own (EmbedDrainServiceTests), asynchronous by design (the whole point
+///         EmbedDrainTurn's own (EmbedDrainServiceTests), asynchronous by design (the whole point
 ///         of B2 is that the drain no longer runs synchronously inside a maintenance pass).
 ///     </para>
 /// </summary>

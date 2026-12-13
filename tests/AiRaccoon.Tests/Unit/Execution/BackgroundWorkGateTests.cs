@@ -21,6 +21,10 @@ public sealed partial class BackgroundWorkGateTests
         "AiRaccoon.Infrastructure/Maintenance/ProjectIdAliasCacheHostedService.cs: IHostedService x1",
         // Stays: a trigger's own debounce timer.
         "AiRaccoon.Infrastructure/Watch/WatchEventSource.cs: CreateTimer( x1",
+        // Stays: the executor, its triggers and its host registration.
+        "AiRaccoon.Infrastructure/Execution/CadenceTrigger.cs: new PeriodicTimer( x1",
+        "AiRaccoon.Infrastructure/Execution/Executor.cs: : BackgroundService x1",
+        "AiRaccoon/Setup/AppRegistrations.cs: AddHostedService<Executor> x1",
         // Stays: watchdogs and polls in the hosting processes.
         "AiRaccoon/Hosting/Common/OwnerOnlySecretFile.cs: new PeriodicTimer( x1",
         "AiRaccoon/Hosting/Node/ServerRestart.cs: new PeriodicTimer( x1",

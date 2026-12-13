@@ -1,11 +1,17 @@
 using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
+using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Embedding;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Maintenance;
+using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Infrastructure.Sqlite;
+using AiRaccoon.Setup;
 using AiRaccoon.Tests.TestHelpers;
 using Dapper;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Shouldly;
 using Xunit;
@@ -36,12 +42,13 @@ public sealed class EmbedDrainServiceTests : IDisposable
 
     public void Dispose() => TestData.DeleteTempRoot(_dataRoot);
 
-    private EmbedDrainTask NewService(IEventPump<EmbedDrainRequest> pump, IEntryEmbedder? entry = null,
-        ICodeEmbedder? code = null) =>
+    private EmbedDrainTurn NewService(IEventPump<EmbedDrainRequest> pump, IEntryEmbedder? entry = null,
+        ICodeEmbedder? code = null, IMeasurementRecorder? measurements = null) =>
         new(pump, _factory, entry ?? new RecordingEntryEmbedder(), code ?? new RecordingCodeEmbedder(),
-            new SqliteSettingsStore(_factory), new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System),
+            new SqliteSettingsStore(_factory),
+            new EmbedDrainReporter(measurements ?? NoOpMeasurementRecorder.Instance, TimeProvider.System),
             TimeProvider.System,
-            TestTelemetry.None, NullLogger<EmbedDrainTask>.Instance);
+            TestTelemetry.None, NullLogger<EmbedDrainTurn>.Instance);
 
     /// <summary>E1.</summary>
     [RetryFact]
@@ -52,7 +59,7 @@ public sealed class EmbedDrainServiceTests : IDisposable
         var service = NewService(pump, entry: entry);
 
         using var cts = new CancellationTokenSource();
-        var serviceScheduler = TestData.ScheduleAlone(service);
+        var serviceScheduler = TestData.ExecuteAlone(service);
         var run = serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory)).ShouldBeTrue();
         (await service.Drains.WaitAsync(1, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue();
@@ -78,7 +85,7 @@ public sealed class EmbedDrainServiceTests : IDisposable
         var service = NewService(pump, entry: entry);
 
         using var cts = new CancellationTokenSource();
-        var serviceScheduler = TestData.ScheduleAlone(service);
+        var serviceScheduler = TestData.ExecuteAlone(service);
         var run = serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory)).ShouldBeTrue();
         await entered.Task.WaitAsync(SignalTimeout, TestContext.Current.CancellationToken);
@@ -116,7 +123,7 @@ public sealed class EmbedDrainServiceTests : IDisposable
         var service = NewService(pump, entry, code);
 
         using var cts = new CancellationTokenSource();
-        var serviceScheduler = TestData.ScheduleAlone(service);
+        var serviceScheduler = TestData.ExecuteAlone(service);
         var run = serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory)).ShouldBeTrue();
         await entered.Task.WaitAsync(SignalTimeout, TestContext.Current.CancellationToken);
@@ -141,7 +148,7 @@ public sealed class EmbedDrainServiceTests : IDisposable
         var service = NewService(pump, entry: entry);
 
         using var cts = new CancellationTokenSource();
-        var serviceScheduler = TestData.ScheduleAlone(service);
+        var serviceScheduler = TestData.ExecuteAlone(service);
         var run = serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory)).ShouldBeTrue();
         (await service.Drains.WaitAsync(1, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue();
@@ -165,7 +172,7 @@ public sealed class EmbedDrainServiceTests : IDisposable
         var service = NewService(pump, entry: entry);
 
         using var cts = new CancellationTokenSource();
-        var serviceScheduler = TestData.ScheduleAlone(service);
+        var serviceScheduler = TestData.ExecuteAlone(service);
         var run = serviceScheduler.StartAsync(cts.Token);
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory)).ShouldBeTrue();
         (await service.Drains.WaitAsync(1, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue();
@@ -208,7 +215,65 @@ public sealed class EmbedDrainServiceTests : IDisposable
     }
 
     [RetryFact]
-    public async Task ATurn_ReportsThePendingRowsStillWaiting_WithoutTheAbandonedOnes()
+    public async Task DrainLag_300WaitingAtStart_128Processed_Is172()
+    {
+        await SeedPendingEntriesAsync(300);
+        var pump = TestData.NewEmbedDrainPump();
+        var recorder = new RecordingMeasurementRecorder();
+        var turn = NewService(pump, entry: new RecordingEntryEmbedder { RowsToReturn = 128 }, measurements: recorder);
+
+        await RunTurnAsync(turn, pump);
+
+        Lag(recorder).ShouldBe([172]);
+    }
+
+    [RetryFact]
+    public async Task DrainLag_AContinuationTurn_SubtractsFromTheFirstCount()
+    {
+        await SeedPendingEntriesAsync(300);
+        var pump = TestData.NewEmbedDrainPump();
+        var recorder = new RecordingMeasurementRecorder();
+        var turn = NewService(pump, entry: new RecordingEntryEmbedder { RowsToReturn = 128 }, measurements: recorder);
+
+        await RunTurnAsync(turn, pump);
+        await turn.RunAsync(pump.DrainUpTo(1).ShouldHaveSingleItem(), TestContext.Current.CancellationToken);
+
+        Lag(recorder).ShouldBe([172, 44]);
+    }
+
+    [RetryFact]
+    public async Task DrainLag_TopicEmptyAndNoRowWaits_Is0_AndTheNextBusySpellCountsAgain()
+    {
+        await SeedPendingEntriesAsync(130);
+        var pump = TestData.NewEmbedDrainPump();
+        var recorder = new RecordingMeasurementRecorder();
+        var entry = new RecordingEntryEmbedder { RowsToReturn = 128 };
+        var turn = NewService(pump, entry: entry, measurements: recorder);
+
+        await RunTurnAsync(turn, pump);
+        entry.RowsToReturn = 1;
+        await turn.RunAsync(pump.DrainUpTo(1).ShouldHaveSingleItem(), TestContext.Current.CancellationToken);
+        entry.RowsToReturn = 128;
+        await RunTurnAsync(turn, pump);
+
+        Lag(recorder).ShouldBe([2, 0, 2]);
+    }
+
+    [RetryFact]
+    public async Task DrainLag_MoreProcessedThanCounted_IsNotBelow0()
+    {
+        await SeedPendingEntriesAsync(100);
+        var pump = TestData.NewEmbedDrainPump();
+        var recorder = new RecordingMeasurementRecorder();
+        var turn = NewService(pump, entry: new RecordingEntryEmbedder { RowsToReturn = 128 }, measurements: recorder);
+
+        await RunTurnAsync(turn, pump);
+
+        Lag(recorder).ShouldBe([0]);
+    }
+
+    [RetryFact]
+    public async Task DrainLag_CountsBothCorpora_WithoutTheAbandonedRows()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var connection = await _factory.OpenBankAsync(ct);
@@ -226,10 +291,58 @@ public sealed class EmbedDrainServiceTests : IDisposable
                    ('c2', 'src/B.cs', 'b', 'src/B.cs', 1, 2, 'acme', 1, 1, 'pending', 3),
                    ('c3', 'src/C.cs', 'c', 'src/C.cs', 1, 2, 'acme', 1, 1, 'embedded', 0)
             """, cancellationToken: ct));
+        var pump = TestData.NewEmbedDrainPump();
+        var recorder = new RecordingMeasurementRecorder();
+        var turn = NewService(pump, entry: new RecordingEntryEmbedder { RowsToReturn = 1 }, measurements: recorder);
+        pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory)).ShouldBeTrue();
+        pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Code)).ShouldBeTrue();
 
-        var waiting = await NewService(TestData.NewEmbedDrainPump()).RunAsync(ct);
+        await turn.RunAsync(pump.DrainUpTo(1).ShouldHaveSingleItem(), ct);
 
-        waiting.ShouldBe(3, "two memory rows and one code row can still be embedded");
+        Lag(recorder).ShouldBe([2]);
+    }
+
+    [RetryFact]
+    public async Task EmbedDrain_AProducerEnqueue_RunsOneTurnOnLane1()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.RegisterMemoryServices(new InfrastructureOptions { DataRoot = _dataRoot, Scope = InstallScope.User });
+        await using var provider = services.BuildServiceProvider();
+        var pump = provider.GetRequiredService<IEventPump<EmbedDrainRequest>>();
+        var turn = provider.GetRequiredService<EmbedDrainTurn>();
+        var executor = provider.GetServices<IHostedService>().OfType<Executor>().ShouldHaveSingleItem();
+
+        pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory)).ShouldBeTrue();
+        await executor.StartAsync(TestContext.Current.CancellationToken);
+        (await turn.Drains.WaitAsync(1, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue(
+            "a request sent before start runs at once");
+        pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Code)).ShouldBeTrue();
+        (await turn.Drains.WaitAsync(2, SignalTimeout, TestContext.Current.CancellationToken)).ShouldBeTrue(
+            "a request sent to an idle lane runs at once");
+
+        await executor.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    private static IEnumerable<double> Lag(RecordingMeasurementRecorder recorder) =>
+        recorder.Recorded.Where(m => m.Name == "scheduler.embed.drain.lag").Select(m => m.Value);
+
+    private static async Task RunTurnAsync(EmbedDrainTurn turn, IEventPump<EmbedDrainRequest> pump)
+    {
+        pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory));
+        await turn.RunAsync(pump.DrainUpTo(1).ShouldHaveSingleItem(), TestContext.Current.CancellationToken);
+    }
+
+    private async Task SeedPendingEntriesAsync(int count)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await _factory.OpenBankAsync(ct);
+        await connection.ExecuteAsync(new CommandDefinition(
+            """
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < @count)
+            INSERT INTO entries (hash, path, value, scope, project_id, created_at, updated_at, embed_state, embed_attempts)
+            SELECT 'h' || i, i || '.md', 'v', 'project', 'acme', 0, 0, 'pending', 0 FROM n
+            """, new { count }, cancellationToken: ct));
     }
 
     private static async Task SeedPendingProviderAndRowAsync(SqliteConnection connection)

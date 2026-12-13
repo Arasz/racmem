@@ -7,7 +7,7 @@ using Microsoft.Data.Sqlite;
 namespace AiRaccoon.Infrastructure.Maintenance;
 
 /// <summary>
-///     Signals the embed topic's single consumer (<see cref="EmbedDrainTask" />, WP11-B2) when
+///     Signals the embed topic's single consumer (<see cref="EmbedDrainTurn" />, WP11-B2) when
 ///     `code_entries` rows are left `embed_state = 'pending'` by a code-engine activation or a
 ///     fingerprint change (§3.3 D-E9, §3.8) — it no longer drains inline itself. No outbox, no
 ///     <see cref="IModelMigrationLease" /> — activation invalidates pending in its OWN transaction
