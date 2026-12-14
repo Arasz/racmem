@@ -15,18 +15,10 @@ namespace AiRaccoon.Infrastructure.Maintenance;
 /// <summary>Cadences the jobs run at. Settings, because every one of these numbers is expected to move.</summary>
 public static class MaintenanceJobDefaults
 {
-    /// <summary>
-    ///     Was 7 days on a per-process clock, which no short-lived process ever reached. Two hours
-    ///     on a bank-persisted clock is a cadence a real process actually hits, and VACUUM measured
-    ///     0.6 s on a 183 MB bank — the cost that made the old caution unnecessary.
-    /// </summary>
-    public static readonly TimeSpan VacuumInterval = TimeSpan.FromHours(2);
+    /// <summary>Time between vacuums when no interval is configured, on the bank-persisted clock.</summary>
+    public static readonly TimeSpan VacuumInterval = TimeSpan.FromHours(4);
 
-    /// <summary>
-    ///     How often the metrics reaper checks for rows past the retention window. Independent of
-    ///     <see cref="VacuumInterval" /> even though it starts at the same value — the two jobs
-    ///     reap different tables for different reasons and each may move on its own.
-    /// </summary>
+    /// <summary>How often the metrics reaper checks for rows past the retention window.</summary>
     public static readonly TimeSpan MetricsRetentionInterval = TimeSpan.FromHours(2);
 
     /// <summary>
@@ -38,8 +30,8 @@ public static class MaintenanceJobDefaults
 
 /// <summary>
 ///     VACUUM + ANALYZE. Converted from the hosted service's own timer (ADR-0070). An explicitly
-///     configured <c>maintenance.vacuum-interval-days</c> still wins — the CLI verb that sets it did
-///     not stop meaning anything — and only the DEFAULT moved from 7 days to 2 hours.
+///     configured <c>maintenance.vacuum-interval-days</c> still wins over the default
+///     <see cref="MaintenanceJobDefaults.VacuumInterval" />.
 /// </summary>
 public sealed class VacuumJob(
     Func<SqliteConnection, CancellationToken, Task<TimeSpan?>>? configuredInterval = null,

@@ -960,7 +960,7 @@ racmem extract prune [--apply]
 
 # settings maintenance store: bank housekeeping (every process checkpoints the WAL at startup
 # and shutdown; the periodic timer runs on serve hosts,
-# default 60 min — and VACUUM + ANALYZE on the vacuum cadence, default 7 days;
+# default 60 min — and VACUUM + ANALYZE on the vacuum cadence, every 4 hours unless configured;
 # embed-rows-per-run bounds the embed topic's single consumer's rows per drain
 # pass, for both corpora, default 128, range 64-4096; config changes apply live,
 # no server restart needed)
