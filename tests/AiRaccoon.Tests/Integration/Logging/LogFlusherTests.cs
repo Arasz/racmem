@@ -160,6 +160,20 @@ public sealed class LogFlusherTests
     }
 
     [RetryFact]
+    public async Task AFlushTurn_RecordsNoMeasurement_SoAnIdleServerWritesNoMetrics()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pump = NewPump();
+        var recorder = new RecordingMeasurementRecorder();
+        var topic = CreateFlusher(BufferWith(1), new ScriptedLogStore(), recorder: recorder, pump: pump).CreateTopic();
+        pump.TryEnqueue(new LogFlushRequest());
+
+        (await topic.RunOneAsync(ct)).ShouldBeTrue();
+
+        recorder.Recorded.ShouldBeEmpty("a lag row per turn would make the metrics flush commit on every tick");
+    }
+
+    [RetryFact]
     public async Task AFlushTurnWhoseSaveFailed_RequestsNoFollowUp()
     {
         var ct = TestContext.Current.CancellationToken;

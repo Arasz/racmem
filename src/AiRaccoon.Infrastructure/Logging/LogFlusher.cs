@@ -52,7 +52,8 @@ public sealed partial class LogFlusher(
             {
                 pump.TryEnqueue(request);
             }
-        }, PassDeadline, timeProvider, recorder, logger);
+        // No lag row: one per turn would make the metrics flush commit on an idle server.
+        }, PassDeadline, timeProvider, recorder: null, logger);
 
     public ICadenceTrigger CreateTrigger() => new CadenceTrigger<LogFlushRequest>(pump, new LogFlushRequest(),
         cancellationToken => new ValueTask<TimeSpan>(ReadFlushIntervalSafeAsync(cancellationToken)), timeProvider,
