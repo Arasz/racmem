@@ -30,48 +30,6 @@ public sealed partial class MaintenanceJobRunner(
     IMeasurementRecorder measurements,
     ILogger<MaintenanceJobRunner> logger)
 {
-    private readonly SemaphoreSlim _pass = new(1, 1);
-
-    /// <summary>One pass at a time: a second caller waits, then reads the ledger the first one stamped.</summary>
-    public async Task<IReadOnlyList<MaintenanceJobOutcome>> RunDueAsync(SqliteConnection connection,
-        IReadOnlyList<IMaintenanceJob> jobs, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(connection);
-        ArgumentNullException.ThrowIfNull(jobs);
-
-        await _pass.WaitAsync(cancellationToken);
-        try
-        {
-            return await RunDueInTurnAsync(connection, jobs, cancellationToken);
-        }
-        finally
-        {
-            _pass.Release();
-        }
-    }
-
-    /// <summary>Runs the due jobs unless a pass is already running; that pass covers them.</summary>
-    public async Task<IReadOnlyList<MaintenanceJobOutcome>> TryRunDueAsync(SqliteConnection connection,
-        IReadOnlyList<IMaintenanceJob> jobs, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(connection);
-        ArgumentNullException.ThrowIfNull(jobs);
-
-        if (!await _pass.WaitAsync(TimeSpan.Zero, cancellationToken))
-        {
-            return [];
-        }
-
-        try
-        {
-            return await RunDueInTurnAsync(connection, jobs, cancellationToken);
-        }
-        finally
-        {
-            _pass.Release();
-        }
-    }
-
     /// <summary>Asks every job whether it is due and runs none of them.</summary>
     public async Task<MaintenanceDue> FindDueAsync(SqliteConnection connection,
         IReadOnlyList<IMaintenanceJob> jobs, CancellationToken cancellationToken = default)
@@ -108,22 +66,21 @@ public sealed partial class MaintenanceJobRunner(
         return RunJobAsync(connection, job, timeProvider.GetUtcNow(), cancellationToken);
     }
 
-    private async Task<IReadOnlyList<MaintenanceJobOutcome>> RunDueInTurnAsync(SqliteConnection connection,
-        IReadOnlyList<IMaintenanceJob> jobs, CancellationToken cancellationToken)
+    /// <summary>Asks one job for work on demand, ignoring its ledger; a failed check counts as none.</summary>
+    public async Task<(bool HasWork, MaintenanceJobOutcome? Failure)> AskForWorkAsync(SqliteConnection connection,
+        IMaintenanceJob job, CancellationToken cancellationToken = default)
     {
-        var now = timeProvider.GetUtcNow();
-        var outcomes = new List<MaintenanceJobOutcome>(jobs.Count);
-        // Check then run, job by job: a job may create the work a later one checks for.
-        foreach (var job in jobs)
-        {
-            var check = await CheckAsync(connection, job, now, cancellationToken);
-            outcomes.Add(check.Failure
-                         ?? (check.Due
-                             ? await RunJobAsync(connection, job, now, cancellationToken)
-                             : new MaintenanceJobOutcome(job.Name, false, null)));
-        }
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(job);
 
-        return outcomes;
+        try
+        {
+            return (await job.HasWorkAsync(connection, cancellationToken), null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return (false, CheckFailed(job, ex));
+        }
     }
 
     private async Task<(bool Due, MaintenanceJobOutcome? Failure)> CheckAsync(SqliteConnection connection,
@@ -152,25 +109,30 @@ public sealed partial class MaintenanceJobRunner(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // A broken due-ness check must not stop the pass: it happened before the
-            // run try/catch below, so an uncaught throw here used to skip every job
-            // registered after it. No ledger write happens either way, so it retries
-            // next pass — same semantics as a failed RunAsync.
-            //
-            // ADR-0116: this one cause is already being resolved on its own — InstallWatchdog
-            // is shutting the process down — so it stays quiet (Debug) instead of repeating the
-            // generic Warning every ~15s poll in the meantime.
-            if (ex is BundledModelInstallReplacedException)
-            {
-                Log.JobCheckSkippedInstallReplaced(logger, job.DisplayName, job.Name);
-            }
-            else
-            {
-                Log.JobCheckFailed(logger, job.DisplayName, job.Name, ex);
-            }
-
-            return (false, new MaintenanceJobOutcome(job.Name, false, ex.Message));
+            return (false, CheckFailed(job, ex));
         }
+    }
+
+    private MaintenanceJobOutcome CheckFailed(IMaintenanceJob job, Exception ex)
+    {
+        // A broken due-ness check must not stop the pass: it happened before the
+        // run try/catch below, so an uncaught throw here used to skip every job
+        // registered after it. No ledger write happens either way, so it retries
+        // next pass — same semantics as a failed RunAsync.
+        //
+        // ADR-0116: this one cause is already being resolved on its own — InstallWatchdog
+        // is shutting the process down — so it stays quiet (Debug) instead of repeating the
+        // generic Warning every ~15s poll in the meantime.
+        if (ex is BundledModelInstallReplacedException)
+        {
+            Log.JobCheckSkippedInstallReplaced(logger, job.DisplayName, job.Name);
+        }
+        else
+        {
+            Log.JobCheckFailed(logger, job.DisplayName, job.Name, ex);
+        }
+
+        return new MaintenanceJobOutcome(job.Name, false, ex.Message);
     }
 
     private async Task<MaintenanceJobOutcome> RunJobAsync(SqliteConnection connection, IMaintenanceJob job,

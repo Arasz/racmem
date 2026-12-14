@@ -17,10 +17,12 @@ public sealed class Lane(IReadOnlyList<ILaneTopic> topics, LaneAdmission? admiss
                 await _admission.EnterTurnAsync(cancellationToken);
                 try
                 {
+                    _admission.MarkTurn(true);
                     ran |= await topic.RunOneAsync(cancellationToken);
                 }
                 finally
                 {
+                    _admission.MarkTurn(false);
                     _admission.ExitTurn();
                 }
             }

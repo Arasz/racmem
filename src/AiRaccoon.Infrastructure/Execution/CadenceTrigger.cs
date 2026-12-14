@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 namespace AiRaccoon.Infrastructure.Execution;
 
 /// <summary>
-///     Puts one request in its topic each interval, first one interval after start. The interval is read again
+///     Puts one request in its topic each interval, first one interval after start unless queued at start too. The interval is read again
 ///     after each request; a read that throws keeps the last one, and under 1 s is raised to 1 s.
 /// </summary>
 public sealed partial class CadenceTrigger<TRequest>(
@@ -13,7 +13,8 @@ public sealed partial class CadenceTrigger<TRequest>(
     TRequest request,
     Func<CancellationToken, ValueTask<TimeSpan>> readInterval,
     TimeProvider timeProvider,
-    ILogger logger)
+    ILogger logger,
+    bool queueAtStart = false)
     : ICadenceTrigger
     where TRequest : notnull
 {
@@ -29,6 +30,11 @@ public sealed partial class CadenceTrigger<TRequest>(
 
     public async Task RunAsync(CancellationToken cancellationToken)
     {
+        if (queueAtStart)
+        {
+            pump.TryEnqueue(request);
+        }
+
         var remaining = await ReadAsync(cancellationToken);
         using var timer = new PeriodicTimer(Step(remaining), timeProvider);
         while (true)

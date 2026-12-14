@@ -30,29 +30,6 @@ public sealed partial class BankMaintenanceHostedService(
     /// <summary>Span name and `operation` tag of one maintenance pass.</summary>
     internal const string OperationName = "bank.maintenance";
 
-    // Same shape the store uses for its noise ports: the primary constructor above stays the
-    // narrow one the tests build, and production DI resolves the wider constructor below. A service
-    // built without jobs simply runs none, which is what every pre-ADR-0070 test wants.
-    private readonly MaintenanceJobRunner? _jobRunner;
-    private readonly IReadOnlyList<IMaintenanceJob> _jobs = [];
-
-    /// <inheritdoc cref="BankMaintenanceHostedService" />
-    public BankMaintenanceHostedService(
-        ISqliteConnectionFactory factory,
-        TimeProvider timeProvider,
-        IOperationTelemetry telemetry,
-        ILogger<BankMaintenanceHostedService> logger,
-        INoiseEntryStore noiseEntryStore,
-        IPromotionQueueStore promotionQueueStore,
-        ISearchQualityService searchQuality,
-        MaintenanceJobRunner jobRunner,
-        IReadOnlyList<IMaintenanceJob> jobs)
-        : this(factory, timeProvider, telemetry, logger, noiseEntryStore, promotionQueueStore, searchQuality)
-    {
-        _jobRunner = jobRunner;
-        _jobs = jobs;
-    }
-
     /// <summary>Completed after each maintenance pass (startup + ticks); test seam.</summary>
     internal TickSignal Ticks { get; } = new();
 
@@ -65,9 +42,7 @@ public sealed partial class BankMaintenanceHostedService(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // Startup pass: one checkpoint before any traffic bounds the WAL for short-lived
-        // processes; a failure logs and must not abort startup. Also the crash-recovery guarantee
-        // for an on-demand job (ADR-0076): RunOnceAsync always calls _jobRunner.RunDueAsync, which
-        // always asks each job's HasWorkAsync, regardless of any cadence or poll interval below.
+        // processes; a failure logs and must not abort startup.
         try
         {
             await RunOnceAsync(stoppingToken);
@@ -89,10 +64,6 @@ public sealed partial class BankMaintenanceHostedService(
             timeProvider);
         TimerArmed.Increment();
 
-        // Two independent loops, one connection each: the heavy pass stays on its own (long,
-        // configurable) cadence exactly as before; the on-demand poll is new and short, and reuses
-        // the SAME MaintenanceJobRunner.RunDueAsync a heavy pass already calls — not a second relay,
-        // the same one invoked more often for the jobs that want that (ADR-0076).
         await timer.RunTicksAsync(RunOnceAsync, ex => Log.RunFailed(logger, ex), stoppingToken,
             Ticks.Increment, ReadCheckpointIntervalSafeAsync, IntervalReReads.Increment);
     }
@@ -133,27 +104,6 @@ public sealed partial class BankMaintenanceHostedService(
             await RunCheckpointAsync(connection, cancellationToken);
             await PurgeExpiredNoiseEntriesAsync(cancellationToken);
             await PurgeExpiredRetentionAsync(connection, cancellationToken);
-
-            // Scheduling moved into MaintenanceJobRunner and the bank's maintenance_jobs ledger
-            // (ADR-0070). The clock it replaces was the _lastVacuumUtc field below, seeded on first
-            // run, so a bank only ever opened by short-lived processes never vacuumed at all.
-            //
-            // PendingEmbedJob is registered LAST in the job list (AppRegistrations) on purpose: a
-            // job that runs earlier and leaves rows pending — chunk-backfill produced 13,578 of them
-            // on a real bank — is visible to PendingEmbedJob.HasWorkAsync by the time this same
-            // foreach reaches it, so those rows are swept in this pass, not the next one up to a
-            // checkpoint interval away. Ordering replaces what used to be a bespoke CreatedWork-gated
-            // second sweep here.
-            var outcomes = _jobRunner is null
-                ? []
-                : await _jobRunner.RunDueAsync(connection, _jobs, cancellationToken);
-            if (outcomes.Any(o => o.Ran))
-            {
-                pass.Tag("jobs.ran", string.Join(',', outcomes.Where(o => o.Ran).Select(o => o.Name)));
-
-                // A VACUUM rewrites the whole file through the WAL; truncate it now, not next tick.
-                await RunCheckpointAsync(connection, cancellationToken);
-            }
         }
         finally
         {

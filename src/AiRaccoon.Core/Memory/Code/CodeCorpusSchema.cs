@@ -13,7 +13,7 @@ public static class CodeCorpusSchema
     /// <summary>
     ///     S2: a row that fails embedding this many times in a row is excluded from future
     ///     drain selection (SelectAllPendingCodeForEmbed/HasPendingCodeEmbed) — a poison row must not
-    ///     starve its batch or retry every 15s maintenance poll forever.
+    ///     starve its batch or retry every 15 s maintenance check forever.
     /// </summary>
     public const int MaxEmbedAttempts = 3;
 }

@@ -146,20 +146,6 @@ public class McpServerSetupHostTests : IAsyncLifetime
     }
 
     [RetryFact]
-    public void HttpHost_RegistersEveryBackgroundTaskType()
-    {
-        using var lease = LoopbackPort.Reserve();
-        var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
-
-        var declared = ProductAssemblies.All().SelectMany(a => a.GetTypes())
-            .Where(t => t is { IsAbstract: false, IsInterface: false } && typeof(IBackgroundTask).IsAssignableFrom(t))
-            .ToList();
-
-        declared.ShouldContain(typeof(MaintenancePollTask));
-        host.Services.GetServices<IBackgroundTask>().Select(t => t.GetType()).ShouldBe(declared, ignoreOrder: true);
-    }
-
-    [RetryFact]
     public void HttpHost_PutsEveryLaneTurnOnALane()
     {
         using var lease = LoopbackPort.Reserve();

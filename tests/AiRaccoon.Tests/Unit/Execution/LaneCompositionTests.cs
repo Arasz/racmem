@@ -4,6 +4,7 @@ using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Embedding;
 using AiRaccoon.Infrastructure.Execution;
+using AiRaccoon.Infrastructure.Maintenance;
 using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Setup;
 using Microsoft.Extensions.DependencyInjection;
@@ -31,8 +32,13 @@ public sealed class LaneCompositionTests : IDisposable
 
         var lanes = provider.GetRequiredService<ExecutorLanes>();
 
-        lanes.Embedding.Select(t => t.RequestType).ShouldBe([typeof(EmbedDrainRequest)]);
-        lanes.Other.Select(t => t.RequestType).ShouldBe([typeof(SweepRequest), typeof(ExtractionRequest)]);
+        // Lane 1 is exactly these two: nothing on it may vacuum, or the vacuum would wait for its own turn.
+        lanes.Embedding.Select(t => t.RequestType)
+            .ShouldBe([typeof(EmbedDrainRequest), typeof(ModelMigrationRequest)]);
+        lanes.Other.Select(t => t.RequestType).ShouldBe([
+            typeof(MaintenanceCheckRequest), typeof(MaintenanceJobRequest), typeof(SweepRequest),
+            typeof(ExtractionRequest)
+        ]);
         var all = lanes.Embedding.Concat(lanes.Other).ToList();
         all.ShouldNotContain(t => t.RequestType == typeof(LogEntry) || t.RequestType == typeof(Measurement));
     }

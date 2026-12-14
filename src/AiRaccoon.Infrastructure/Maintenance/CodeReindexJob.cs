@@ -34,7 +34,7 @@ public sealed class CodeReindexJob(ICodeEmbedder embedder, IEventPump<EmbedDrain
     /// <summary>
     ///     S6: reconciles the stored fingerprint against a freshly-computed one BEFORE reporting
     ///     due-ness — a manifest that changed in place since activation must invalidate on its own,
-    ///     not only when a re-activation happens to run. Runs on every poll (15s on-demand cadence),
+    ///     not only when a re-activation happens to run. Runs on every due-check (15 s cadence),
     ///     same as every other on-every-open reconcile in this codebase.
     /// </summary>
     public async ValueTask<bool> HasWorkAsync(SqliteConnection connection, CancellationToken cancellationToken)

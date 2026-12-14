@@ -1,9 +1,12 @@
 using AiRaccoon.Core.Memory.Filtering;
+using AiRaccoon.Core.EventPump;
 using AiRaccoon.Infrastructure.Embedding;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Maintenance;
 using AiRaccoon.Infrastructure.Sqlite;
 using AiRaccoon.Tests.TestHelpers;
 using Dapper;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Testing;
 using Microsoft.Extensions.Time.Testing;
@@ -18,7 +21,7 @@ namespace AiRaccoon.Tests.Integration.Maintenance;
 ///     The acceptance gate for .NET-F1: `repair reingest --apply` (and any other writer) leaves
 ///     rows `embed_state = 'pending'`, and nothing drained them until the heavy pass's own
 ///     (default 60-minute) cadence — measured on the real bank, 14,941 rows sat unembedded for
-///     hours. This drives the real <see cref="BankMaintenanceHostedService" /> loop, not just
+///     hours. This drives the real executor and maintenance turns, not just
 ///     <see cref="PendingEmbedJob" /> in isolation, so it also proves the job is actually wired into
 ///     the maintenance machinery, not merely capable of draining if someone remembered to call it.
 ///     <para>
@@ -47,61 +50,65 @@ public sealed class PendingEmbedMaintenanceDrainTests : IDisposable
 
     public void Dispose() => TestData.DeleteTempRoot(_dataRoot);
 
-    /// <summary>
-    ///     The fix, end to end: with PendingEmbedJob registered, the loop's own startup pass signals
-    ///     the embed topic — no restart, no 15s wait even — and EmbedDrainTurn's single reader
-    ///     drains it, exactly as production wires them.
-    /// </summary>
+    /// <summary>The first due-check is queued at start, so rows left pending before it are drained.</summary>
     [RetryFact]
-    public async Task StartupPass_WithPendingEmbedJobRegistered_DrainsPendingRowsWithinTheStartupPass()
+    public async Task StartupCheck_WithPendingEmbedJobRegistered_DrainsPendingRows()
     {
         await SeedPendingRowsAsync(3);
         await ConfigureProviderAsync();
         var pump = TestData.NewEmbedDrainPump();
         var entryEmbedder = TestData.CreateEntryEmbedder(new CountingEmbeddingService(), _modelMigrationLease, _time, new VecDimensionReconciler());
-        var jobs = new IMaintenanceJob[] { new PendingEmbedJob(entryEmbedder, pump) };
-        var maintenance = ServiceWith(jobs);
-        var drain = new EmbedDrainTurn(pump, _factory, entryEmbedder, new FakeCodeEmbedder(),
-            new SqliteSettingsStore(_factory), new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System),
-            TimeProvider.System,
-            TestTelemetry.None, NullLogger<EmbedDrainTurn>.Instance);
+        var drain = NewDrain(pump, entryEmbedder);
+        using var executor = ExecutorWith([new PendingEmbedJob(entryEmbedder, pump)], drain, pump);
 
-        using var cts = new CancellationTokenSource();
-        var maintenanceRun = maintenance.StartAsync(cts.Token);
-        var drainScheduler = TestData.ExecuteAlone(drain);
-        var drainRun = drainScheduler.StartAsync(cts.Token);
-        await maintenance.Ticks.WaitAsync(1, TestContext.Current.CancellationToken);
-        await drain.Drains.WaitAsync(1, TestContext.Current.CancellationToken);
+        await executor.StartAsync(TestContext.Current.CancellationToken);
+        (await drain.Drains.WaitAsync(1, TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken))
+            .ShouldBeTrue();
 
         (await PendingCountAsync()).ShouldBe(0);
-
-        maintenanceRun.IsFaulted.ShouldBeFalse();
-        drainRun.IsFaulted.ShouldBeFalse();
-        await maintenance.StopAsync(TestContext.Current.CancellationToken);
-        await drainScheduler.StopAsync(TestContext.Current.CancellationToken);
+        await executor.StopAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken);
     }
 
-    /// <summary>
-    ///     The red baseline (prove-the-check-fails): the maintenance loop with no embed-draining job
-    ///     registered — the exact shape before PendingEmbedJob existed, when the only sweep was the
-    ///     heavy pass's own (default 60-minute) cadence — leaves the same seeded rows pending through
-    ///     the startup pass. Confirms the test above is a real gate, not one
-    ///     that would pass regardless of whether the job runs.
-    /// </summary>
     [RetryFact]
-    public async Task StartupPass_WithNoEmbedJobRegistered_LeavesRowsPending()
+    public async Task StartupCheck_WithNoEmbedJobRegistered_LeavesRowsPending()
     {
         await SeedPendingRowsAsync(3);
         await ConfigureProviderAsync();
-        var service = ServiceWith([]);
+        var pump = TestData.NewEmbedDrainPump();
+        var entryEmbedder = TestData.CreateEntryEmbedder(new CountingEmbeddingService(), _modelMigrationLease, _time, new VecDimensionReconciler());
+        var ran = new MarkerJob();
+        using var executor = ExecutorWith([ran], NewDrain(pump, entryEmbedder), pump);
 
-        using var cts = new CancellationTokenSource();
-        var run = service.StartAsync(cts.Token);
-        await service.Ticks.WaitAsync(1, TestContext.Current.CancellationToken);
+        await executor.StartAsync(TestContext.Current.CancellationToken);
+        await ran.Ran.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await executor.StopAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken);
+
         (await PendingCountAsync()).ShouldBeGreaterThan(0);
+        pump.EnqueuedCount.ShouldBe(0);
+    }
 
-        run.IsFaulted.ShouldBeFalse();
-        await service.StopAsync(TestContext.Current.CancellationToken);
+    private EmbedDrainTurn NewDrain(IEventPump<EmbedDrainRequest> pump, IEntryEmbedder entryEmbedder) =>
+        new(pump, _factory, entryEmbedder, new FakeCodeEmbedder(), new SqliteSettingsStore(_factory),
+            new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System), TimeProvider.System,
+            TestTelemetry.None, NullLogger<EmbedDrainTurn>.Instance);
+
+    private sealed class MarkerJob : IMaintenanceJob
+    {
+        public TaskCompletionSource Ran { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string Name => "marker";
+
+        public string DisplayName => "marker";
+
+        public TimeSpan? Interval => null;
+
+        public ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
+        {
+            Ran.TrySetResult();
+            return ValueTask.FromResult(false);
+        }
     }
 
     private async Task SeedPendingRowsAsync(int count)
@@ -136,9 +143,19 @@ public sealed class PendingEmbedMaintenanceDrainTests : IDisposable
             cancellationToken: TestContext.Current.CancellationToken));
     }
 
-    private BankMaintenanceHostedService ServiceWith(IReadOnlyList<IMaintenanceJob> jobs) =>
-        new(_factory, _time, TestTelemetry.None, new FakeLogger<BankMaintenanceHostedService>(),
-            NoOpNoiseEntryStore.Instance, new SqlitePromotionQueueStore(_factory, _time),
-            new SqliteSearchQualityService(_factory, NullLogger<SqliteSearchQualityService>.Instance, TimeProvider.System),
-            new MaintenanceJobRunner(_time, new NoOpMeasurementRecorder(), NullLogger<MaintenanceJobRunner>.Instance), jobs);
+    private Executor ExecutorWith(IReadOnlyList<IMaintenanceJob> jobs, EmbedDrainTurn drain,
+        IEventPump<EmbedDrainRequest> pump)
+    {
+        var runner = new MaintenanceJobRunner(_time, new NoOpMeasurementRecorder(),
+            NullLogger<MaintenanceJobRunner>.Instance);
+        var checks = new EventPump<MaintenanceCheckRequest>(new PumpTopic(1, 1, true));
+        var jobRequests = new EventPump<MaintenanceJobRequest>(new PumpTopic(8, 8, true));
+        var check = new MaintenanceCheckTurn(_factory, runner, jobs, checks, jobRequests,
+            new EventPump<ModelMigrationRequest>(new PumpTopic(1, 1, true)), _time, NoOpMeasurementRecorder.Instance,
+            TestTelemetry.None, NullLogger<MaintenanceCheckTurn>.Instance);
+        var job = new MaintenanceJobTurn(_factory, runner, jobs, jobRequests, pump, _time,
+            NoOpMeasurementRecorder.Instance, TestTelemetry.None, NullLogger<MaintenanceJobTurn>.Instance);
+        return new Executor(new ExecutorLanes([drain.CreateTopic()], [check.CreateTopic(), job.CreateTopic()]),
+            [check.CreateTrigger()], TestTelemetry.None, NullLogger<Executor>.Instance);
+    }
 }
