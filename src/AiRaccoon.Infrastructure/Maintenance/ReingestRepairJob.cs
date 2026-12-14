@@ -33,6 +33,8 @@ public sealed class ReingestRepairJob(
     /// <summary>Never due by the clock; <see cref="HasWorkAsync" /> is the only gate.</summary>
     public TimeSpan? Interval => null;
 
+    public bool RewritesEntries => true;
+
     public async ValueTask<bool> HasWorkAsync(SqliteConnection connection, CancellationToken cancellationToken) =>
         await connection.ExecuteScalarAsync<long>(new CommandDefinition(MemorySql.HasOpenRepairRequest,
             new { kind = RepairKinds.Reingest }, cancellationToken: cancellationToken)) > 0;

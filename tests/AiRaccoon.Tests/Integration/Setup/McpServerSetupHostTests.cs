@@ -172,6 +172,22 @@ public class McpServerSetupHostTests : IAsyncLifetime
     }
 
     [RetryFact]
+    public void HttpHost_EveryJobThatRewritesEntries_DeclaresIt()
+    {
+        using var lease = LoopbackPort.Reserve();
+        var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
+
+        var declared = host.Services.GetRequiredService<IReadOnlyList<IMaintenanceJob>>()
+            .Where(job => job.RewritesEntries).Select(job => job.GetType());
+
+        declared.ShouldBe(
+        [
+            typeof(ChunkBackfillJob), typeof(NoteChunkOrderRepairJob), typeof(ChunkBoundaryRepairJob),
+            typeof(ChunkIndexRepairJob), typeof(ReingestRepairJob), typeof(ProjectIdsRepairJob)
+        ], ignoreOrder: true);
+    }
+
+    [RetryFact]
     public void HttpHost_StartsTheExecutorAfterTheLogFlusher_SoItStopsFirst()
     {
         using var lease = LoopbackPort.Reserve();

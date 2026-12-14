@@ -282,6 +282,28 @@ public sealed class MaintenanceTurnsTests : IDisposable
         await StopAsync(stop, lane);
     }
 
+    [RetryFact]
+    public async Task AJobThatRewritesEntries_WaitsForTheLane1Turn_AndHoldsNewOnesUntilItEnds()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var finish = Signal();
+        var repair = new FakeJob("rewrite") { HasWork = true, RewritesEntries = true, Block = finish.Task };
+        await _admission.EnterTurnAsync(ct);
+        _jobRequests.TryEnqueue(new MaintenanceJobRequest("rewrite"));
+
+        var turn = JobTopic(repair).RunOneAsync(ct);
+        await ClosedAsync(_admission);
+        repair.Entered.Task.IsCompleted.ShouldBeFalse();
+        _admission.ExitTurn();
+        await repair.Entered.Task.WaitAsync(Deadline, ct);
+        var next = _admission.EnterTurnAsync(ct);
+        next.IsCompleted.ShouldBeFalse();
+        finish.SetResult();
+
+        await turn.WaitAsync(Deadline, ct);
+        await next.WaitAsync(Deadline, ct);
+    }
+
     [RetryTheory]
     [InlineData(true)]
     [InlineData(false)]
@@ -405,6 +427,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
         (await CheckTurn(jobs).CreateTopic().RunOneAsync(TestContext.Current.CancellationToken)).ShouldBeTrue();
     }
 
+    private readonly LaneAdmission _admission = new();
     private readonly Dictionary<string, ILaneTopic> _jobTopics = [];
 
     private ILaneTopic JobTopic(params IMaintenanceJob[] jobs)
@@ -413,7 +436,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
         if (!_jobTopics.TryGetValue(key, out var topic))
         {
             topic = new MaintenanceJobTurn(_factory, Runner(), jobs, _jobRequests, _embeds, _time, _recorder,
-                _telemetry, new FakeLogger<MaintenanceJobTurn>(_logger.Collector)).CreateTopic();
+                _telemetry, new FakeLogger<MaintenanceJobTurn>(_logger.Collector), _admission).CreateTopic();
             _jobTopics[key] = topic;
         }
 
@@ -470,6 +493,8 @@ public sealed class MaintenanceTurnsTests : IDisposable
         public string DisplayName => name;
 
         public TimeSpan? Interval => interval;
+
+        public bool RewritesEntries { get; init; }
 
         public async ValueTask<bool> HasWorkAsync(SqliteConnection connection, CancellationToken cancellationToken)
         {

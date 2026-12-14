@@ -138,6 +138,8 @@ public sealed class ChunkBackfillJob(
 
     public TimeSpan? Interval => null;
 
+    public bool RewritesEntries => true;
+
     public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);

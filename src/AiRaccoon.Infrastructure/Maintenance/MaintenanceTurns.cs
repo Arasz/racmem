@@ -72,7 +72,8 @@ public sealed class MaintenanceJobTurn(
     TimeProvider timeProvider,
     IMeasurementRecorder recorder,
     IOperationTelemetry telemetry,
-    ILogger<MaintenanceJobTurn> logger) : ILaneTurn
+    ILogger<MaintenanceJobTurn> logger,
+    LaneAdmission admission) : ILaneTurn
 {
     // The runner already warns once per failure with the job's name, so a retry adds only Debug.
     public ILaneTopic CreateTopic() => new LaneTopic<MaintenanceJobRequest>("maintenance.job", pump,
@@ -84,8 +85,17 @@ public sealed class MaintenanceJobTurn(
         MaintenanceJobOutcome? outcome = null;
         await telemetry.RunPassCountingFailuresAsync(MaintenanceTelemetry.OperationName, async (pass, token) =>
         {
-            outcome = await RunInPassAsync(pass, job, token);
-            return outcome.Error is null ? 0 : 1;
+            if (job.RewritesEntries)
+            {
+                // The embedding lane rechunks the same rows while it finishes a model migration.
+                await admission.RunClosedAsync(async () => outcome = await RunInPassAsync(pass, job, token), token);
+            }
+            else
+            {
+                outcome = await RunInPassAsync(pass, job, token);
+            }
+
+            return outcome!.Error is null ? 0 : 1;
         }, cancellationToken);
 
         if (outcome!.Error is { } error)

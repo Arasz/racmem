@@ -30,6 +30,8 @@ public sealed partial class ChunkBoundaryRepairJob(
 
     public TimeSpan? Interval => null;
 
+    public bool RewritesEntries => true;
+
     public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
         var report = await new ChunkBoundaryRepair(entryTypeClassifier, fileTypeMatcher, noteChunker, fallbackChunker, embeddingService, timeProvider)

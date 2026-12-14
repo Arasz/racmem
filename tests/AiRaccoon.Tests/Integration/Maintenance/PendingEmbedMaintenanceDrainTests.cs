@@ -154,7 +154,7 @@ public sealed class PendingEmbedMaintenanceDrainTests : IDisposable
             new EventPump<ModelMigrationRequest>(new PumpTopic(1, 1, true)), _time, NoOpMeasurementRecorder.Instance,
             TestTelemetry.None, NullLogger<MaintenanceCheckTurn>.Instance);
         var job = new MaintenanceJobTurn(_factory, runner, jobs, jobRequests, pump, _time,
-            NoOpMeasurementRecorder.Instance, TestTelemetry.None, NullLogger<MaintenanceJobTurn>.Instance);
+            NoOpMeasurementRecorder.Instance, TestTelemetry.None, NullLogger<MaintenanceJobTurn>.Instance, new LaneAdmission());
         return new Executor(new ExecutorLanes([drain.CreateTopic()], [check.CreateTopic(), job.CreateTopic()]),
             [check.CreateTrigger()], TestTelemetry.None, NullLogger<Executor>.Instance);
     }
