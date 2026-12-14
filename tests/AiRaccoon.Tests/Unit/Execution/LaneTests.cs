@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using AiRaccoon.Core.EventPump;
+using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Execution;
+using AiRaccoon.Infrastructure.Maintenance;
 using Microsoft.Extensions.Logging.Abstractions;
 using Shouldly;
 using Xunit;
@@ -15,10 +17,38 @@ public sealed class LaneTests
 
     private static EventPump<string> Pump() => new(new PumpTopic(16, 16, true));
 
-    private static LaneTopic<string> Topic(string name, IEventPump<string> pump,
+    /// <summary>A request no test handler sees; its turn proves everything queued before it was taken.</summary>
+    private const string Fence = "fence";
+
+    // Raised by the lag report, which a topic sends after a turn and its retry are both done.
+    private readonly TurnCounter _turns = new();
+
+    private readonly TickSignal _fences = new();
+
+    private LaneTopic<string> Topic(string name, IEventPump<string> pump,
         Func<string, CancellationToken, Task> run) =>
-        new(name, pump, run, TimeSpan.FromHours(1), TimeProvider.System, NoOpMeasurementRecorder.Instance,
-            NullLogger.Instance);
+        new(name, pump, (request, token) =>
+        {
+            if (request != Fence)
+            {
+                return run(request, token);
+            }
+
+            _fences.Increment();
+            return Task.CompletedTask;
+        }, TimeSpan.FromHours(1), TimeProvider.System, _turns, NullLogger.Instance);
+
+    private async Task TurnsAsync(long count) =>
+        (await _turns.Finished.WaitAsync(count, Patience, TestContext.Current.CancellationToken)).ShouldBeTrue();
+
+    /// <summary>Queues a fence behind what is in <paramref name="pump" /> now, and waits for its turn.</summary>
+    private async Task FenceAsync(IEventPump<string> pump, Action? queued = null)
+    {
+        var next = _fences.Count + 1;
+        pump.TryEnqueue(Fence).ShouldBeTrue();
+        queued?.Invoke();
+        (await _fences.WaitAsync(next, Patience, TestContext.Current.CancellationToken)).ShouldBeTrue();
+    }
 
     [Fact]
     public async Task ALane_VisitsTopicsInDeclaredOrder_OneRequestEach_EvenWhenATurnQueuesMore()
@@ -113,7 +143,8 @@ public sealed class LaneTests
         pump.TryEnqueue("a");
 
         await using var lane = Running.Start(new Lane([topic]));
-        await lane.IdleAsync(pump);
+        await TurnsAsync(2);
+        await FenceAsync(pump);
 
         turns.ShouldBe(2);
     }
@@ -139,7 +170,8 @@ public sealed class LaneTests
             return Task.CompletedTask;
         })]));
         await other.Task.WaitAsync(Patience, TestContext.Current.CancellationToken);
-        await lane.IdleAsync(failing, healthy);
+        await TurnsAsync(4);
+        await FenceAsync(failing);
 
         attempts.ShouldBe(3);
     }
@@ -161,11 +193,13 @@ public sealed class LaneTests
         pump.TryEnqueue("bad");
 
         await using var lane = Running.Start(new Lane([topic]));
-        await lane.IdleAsync(pump);
+        await TurnsAsync(3);
+        await FenceAsync(pump);
         attempts.ShouldBe(3);
 
         pump.TryEnqueue("bad");
-        await lane.IdleAsync(pump);
+        await TurnsAsync(7);
+        await FenceAsync(pump);
         attempts.ShouldBe(6);
     }
 
@@ -199,8 +233,8 @@ public sealed class LaneTests
 
         a.QueuedCount.ShouldBe(1);
         a.TryEnqueue("b").ShouldBeFalse();
-        gate.SetResult();
-        await lane.IdleAsync(a, b);
+        // The lane takes a's copy before it reaches the fence in b.
+        await FenceAsync(b, () => gate.SetResult());
         attempts.ShouldBe(3);
         a.TryEnqueue("b").ShouldBeTrue();
     }
@@ -227,9 +261,10 @@ public sealed class LaneTests
         pump.TryEnqueue("a");
 
         await using var lane = Running.Start(new Lane([topic]));
-        await lane.IdleAsync(pump);
+        await TurnsAsync(3);
         pump.TryEnqueue("a");
-        await lane.IdleAsync(pump);
+        await TurnsAsync(6);
+        await FenceAsync(pump);
 
         attempts.ShouldBe(5);
         pump.DroppedCount.ShouldBe(1);
@@ -252,7 +287,8 @@ public sealed class LaneTests
         pump.TryEnqueue("a");
 
         await using var lane = Running.Start(new Lane([topic]));
-        await lane.IdleAsync(pump);
+        await TurnsAsync(3);
+        await FenceAsync(pump);
 
         attempts.ShouldBe(3);
     }
@@ -287,19 +323,6 @@ public sealed class LaneTests
             return running;
         }
 
-        /// <summary>Waits until the topics are empty and the last turn has ended.</summary>
-        public async Task IdleAsync(params IEventPump<string>[] pumps)
-        {
-            var quiet = 0;
-            using var limit = new CancellationTokenSource(Patience);
-            while (quiet < 5)
-            {
-                _run.IsFaulted.ShouldBeFalse();
-                quiet = pumps.All(p => p.QueuedCount == 0) ? quiet + 1 : 0;
-                await Task.Delay(10, limit.Token);
-            }
-        }
-
         public async ValueTask DisposeAsync()
         {
             await _stop.CancelAsync();
@@ -309,5 +332,12 @@ public sealed class LaneTests
                 await _run;
             }
         }
+    }
+
+    private sealed class TurnCounter : IMeasurementRecorder
+    {
+        public TickSignal Finished { get; } = new();
+
+        public void Record(Measurement measurement) => Finished.Increment();
     }
 }

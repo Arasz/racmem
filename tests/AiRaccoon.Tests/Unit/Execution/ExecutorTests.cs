@@ -1,6 +1,8 @@
 using AiRaccoon.Core.EventPump;
 using AiRaccoon.Infrastructure.Execution;
+using AiRaccoon.Tests.Unit.Observability;
 using Microsoft.Extensions.Logging.Testing;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Xunit;
 
@@ -16,6 +18,64 @@ public sealed class ExecutorTests
     private static LaneTopic<string> Topic(IEventPump<string> pump, Func<string, CancellationToken, Task> run) =>
         new("t", pump, run, TimeSpan.FromHours(1), TimeProvider.System, NoOpMeasurementRecorder.Instance,
             new FakeLogger());
+
+    private sealed class ManualTrigger : ICadenceTrigger
+    {
+        // No RunContinuationsAsynchronously: SetResult runs the part's end, and what waits on it, inline.
+        public TaskCompletionSource End { get; } = new();
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task RunAsync(CancellationToken cancellationToken)
+        {
+            Entered.TrySetResult();
+            return End.Task;
+        }
+    }
+
+    [Fact]
+    public async Task Executor_Stop_WaitsForTheTurnThatIsStillRunning_AndReportsNoStoppedPart()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = Pump();
+        first.TryEnqueue("held");
+        var cadence = new CadenceTrigger<string>(Pump(), "tick", _ => new ValueTask<TimeSpan>(TimeSpan.FromHours(1)),
+            new FakeTimeProvider(), new FakeLogger());
+        var manual = new ManualTrigger();
+        using var probe = new BackgroundTelemetryProbe(Executor.OperationName);
+        var logger = new FakeLogger<Executor>();
+        using var executor = new Executor(new ExecutorLanes(
+            [Topic(first, async (_, _) =>
+            {
+                started.TrySetResult();
+                await gate.Task.WaitAsync(Patience, CancellationToken.None);
+            })],
+            [Topic(Pump(), (_, _) => Task.CompletedTask)]), [cadence, manual], probe.Telemetry, logger);
+        await executor.StartAsync(ct);
+        await started.Task.WaitAsync(Patience, ct);
+        await manual.Entered.Task.WaitAsync(Patience, ct);
+        (await cadence.Waits.WaitAsync(1, Patience, ct)).ShouldBeTrue();
+
+        var stop = executor.StopAsync(ct);
+        try
+        {
+            await Task.Run(() => manual.End.SetResult(), ct).WaitAsync(Patience, ct);
+
+            executor.ExecuteTask!.IsCompleted.ShouldBeFalse("a turn still runs");
+            stop.IsCompleted.ShouldBeFalse("a turn still runs");
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
+
+        await stop.WaitAsync(Patience, ct);
+        await executor.ExecuteTask!.ContinueWith(_ => { }, TaskScheduler.Default).WaitAsync(Patience, ct);
+        logger.Collector.GetSnapshot().ShouldBeEmpty();
+        probe.Spans.ShouldBeEmpty();
+    }
 
     private static EventPump<string> Pump() => new(new PumpTopic(4, 4, true));
 
