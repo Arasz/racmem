@@ -1,3 +1,6 @@
+using AiRaccoon.Core.Observability;
+using AiRaccoon.Infrastructure.Execution;
+using AiRaccoon.Infrastructure.Logging;
 using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Metrics;
@@ -13,6 +16,7 @@ using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using xRetry.v3;
 using Xunit;
+using LogEntry = AiRaccoon.Core.Observability.LogEntry;
 
 namespace AiRaccoon.Tests.Integration.Setup;
 
@@ -51,7 +55,11 @@ public sealed class PerformanceCommandsRoundTripTests : IDisposable
             new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
             NullLogger<MetricsFlusher>.Instance);
 
-        await flusher.ApplyBufferCapacitySafeAsync(TestContext.Current.CancellationToken);
+        var logs = new LogFlusher(new LogBuffer(1), new NoLogStore(), settings, new LogLevelFloor(), time,
+            TestTelemetry.None, NoOpMeasurementRecorder.Instance,
+            new EventPump<LogFlushRequest>(new PumpTopic(1, 1, true)), NullLogger<LogFlusher>.Instance);
+        await new FlushLifecycleService(logs, flusher, TestTelemetry.None)
+            .StartingAsync(TestContext.Current.CancellationToken);
 
         buffer.Capacity.ShouldBe(17, "MetricsFlusher must have read the CLI-set capacity, not the default");
     }
@@ -128,6 +136,16 @@ public sealed class PerformanceCommandsRoundTripTests : IDisposable
         public override Task<string?> GetSettingAsync(string key, CancellationToken cancellationToken = default) => inner.GetSettingAsync(key, cancellationToken);
 
         public override Task SetSettingAsync(string key, string value, CancellationToken cancellationToken = default) => inner.SetSettingAsync(key, value, cancellationToken);
+    }
+
+    private sealed class NoLogStore : ILogStore
+    {
+        public Task<bool> IsAvailableAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+        public Task<long> GetOrCreateSnapshotAsync(CancellationToken cancellationToken = default) => Task.FromResult(1L);
+
+        public Task<LogSaveResult> SaveBatchAsync(IReadOnlyList<LogEntry> entries,
+            CancellationToken cancellationToken = default) => Task.FromResult(new LogSaveResult(entries.Count, null));
     }
 
     private sealed class NoopMetricsStore : IMetricsStore

@@ -189,7 +189,7 @@ public class McpServerSetupHostTests : IAsyncLifetime
     }
 
     [RetryFact]
-    public async Task HttpHost_AppliesTheConfiguredLogBufferCapacity_AtStart()
+    public async Task HttpHost_AppliesBothConfiguredBufferCapacities_AtStart()
     {
         var ct = TestContext.Current.CancellationToken;
         using var lease = LoopbackPort.Reserve();
@@ -197,6 +197,8 @@ public class McpServerSetupHostTests : IAsyncLifetime
         {
             await seed.Services.GetRequiredService<ISettingsStore>()
                 .SetSettingAsync(LogConfigKeys.BufferCapacityGlobal, "4096", ct);
+            await seed.Services.GetRequiredService<ISettingsStore>()
+                .SetSettingAsync(MetricsConfigKeys.BufferCapacityGlobal, "17", ct);
         }
 
         using var host = (WebApplication)McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
@@ -204,6 +206,7 @@ public class McpServerSetupHostTests : IAsyncLifetime
         await host.StartAsync(ct);
 
         host.Services.GetRequiredService<ILogBuffer>().Capacity.ShouldBe(4096);
+        host.Services.GetRequiredService<IMeasurementBuffer>().Capacity.ShouldBe(17);
         await host.StopAsync(ct);
     }
 

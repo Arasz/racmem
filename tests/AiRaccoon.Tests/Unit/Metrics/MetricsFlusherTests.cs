@@ -285,10 +285,12 @@ public sealed class MetricsFlusherTests
     public async Task ShutdownFlush_MoreQueuedThanOneTurnTakes_WritesThemAll()
     {
         var buffer = BufferWith(MetricsFlusher.PassRowCap * 2 + 1);
-        var flusher = CreateFlusher(buffer, new FakeMetricsStore());
+        var store = new FakeMetricsStore();
+        var flusher = CreateFlusher(buffer, store);
 
         await flusher.FlushAtShutdownAsync(TestContext.Current.CancellationToken);
 
+        store.Saved.Count(m => m.Name == "test.metric").ShouldBe(MetricsFlusher.PassRowCap * 2 + 1);
         buffer.QueuedCount.ShouldBe(0);
         flusher.AbandonedCount.ShouldBe(0);
     }
