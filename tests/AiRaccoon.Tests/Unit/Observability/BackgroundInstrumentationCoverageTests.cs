@@ -1,7 +1,6 @@
 using System.Reflection;
 using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Execution;
-using AiRaccoon.Infrastructure.Scheduling;
 using Microsoft.Extensions.Hosting;
 using Shouldly;
 using Xunit;
@@ -70,7 +69,7 @@ public sealed class BackgroundInstrumentationCoverageTests
     [
         .. ProductAssemblies.All()
             .SelectMany(a => a.GetTypes())
-            .Where(t => t is { IsAbstract: false, IsInterface: false } && (typeof(IHostedService).IsAssignableFrom(t) || typeof(IBackgroundTask).IsAssignableFrom(t) || typeof(ILaneTurn).IsAssignableFrom(t)))
+            .Where(t => t is { IsAbstract: false, IsInterface: false } && (typeof(IHostedService).IsAssignableFrom(t) || typeof(ILaneTurn).IsAssignableFrom(t)))
     ];
 
     private static bool InvokesNoteWork(Type hostedServiceType) => MethodsToScan(hostedServiceType).Any(m => CallsNoteWork(m));

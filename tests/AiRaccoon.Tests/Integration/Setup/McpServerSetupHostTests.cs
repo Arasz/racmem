@@ -12,7 +12,6 @@ using AiRaccoon.Setup.Extensions;
 using AiRaccoon.Tests.TestHelpers;
 using AiRaccoon.Infrastructure.Logging;
 using AiRaccoon.Infrastructure.Metrics;
-using AiRaccoon.Infrastructure.Scheduling;
 using AiRaccoon.Tests.Unit.Observability;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -173,7 +172,7 @@ public class McpServerSetupHostTests : IAsyncLifetime
     }
 
     [RetryFact]
-    public void HttpHost_StartsTheSchedulerAfterTheLogFlusher_SoItStopsFirst()
+    public void HttpHost_StartsTheExecutorAfterTheLogFlusher_SoItStopsFirst()
     {
         using var lease = LoopbackPort.Reserve();
         var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
@@ -181,7 +180,6 @@ public class McpServerSetupHostTests : IAsyncLifetime
         var hosted = host.Services.GetServices<IHostedService>().Select(s => s.GetType()).ToList();
 
         hosted.ShouldContain(typeof(LogFlusher));
-        hosted.IndexOf(typeof(BackgroundScheduler)).ShouldBeGreaterThan(hosted.IndexOf(typeof(LogFlusher)));
         hosted.IndexOf(typeof(Executor)).ShouldBeGreaterThan(hosted.IndexOf(typeof(LogFlusher)));
     }
 
