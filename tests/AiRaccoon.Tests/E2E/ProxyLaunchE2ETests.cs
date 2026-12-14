@@ -75,19 +75,10 @@ public sealed class ProxyLaunchE2ETests : IAsyncLifetime
     ///     untouched: the key resolve and decrypt probe the in-process server pays are never run.
     /// </summary>
     /// <remarks>
-    ///     Quiesces the in-process BACKEND before overwriting the bank (#692): <see cref="IHost.StartAsync" />
-    ///     returns as soon as <see cref="BankMaintenanceHostedService" />'s startup pass is kicked off, not
-    ///     once it finishes (BackgroundService semantics) — an overwrite that races ahead of that pass's own
-    ///     checkpoint leaves the seed's still-open WAL frames sitting next to the garbage this test wrote,
-    ///     and when the checkpoint finally runs it merges those frames back into the file, "restoring" valid
-    ///     content and failing the byte comparison for a reason that has nothing to do with the proxy under
-    ///     test. Waiting for <see cref="BankMaintenanceHostedService.Ticks" /> to reach 1 is the direct
-    ///     evidence that pass (checkpoint, then jobs, then a second checkpoint if any job ran) is done; the
-    ///     WAL-empty assertion right after is the same evidence read from the file the checkpoint acts on.
-    ///     The only other window this could reopen in is the 15s on-demand poll
-    ///     (<see cref="MaintenancePollTask.Interval" />) — safe here because that loop
-    ///     never calls the checkpoint pragma at all (<c>RunOnDemandPollLoopAsync</c> only runs due jobs), so
-    ///     it cannot restore file content even if it wakes before this method returns.
+    ///     Quiesces the in-process BACKEND before overwriting the bank (#692): a checkpoint that runs after
+    ///     the overwrite would merge the seed's WAL frames back into the garbage file. The wait on
+    ///     <see cref="BankMaintenanceHostedService.Ticks" /> and the empty WAL show the startup checkpoint is
+    ///     done. The first maintenance check is queued at start, so the wait does not cover later jobs.
     /// </remarks>
     [RetryFact]
     public async Task BareLaunch_DoesNotOpenTheBank()

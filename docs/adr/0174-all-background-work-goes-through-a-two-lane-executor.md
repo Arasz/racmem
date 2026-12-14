@@ -94,6 +94,10 @@ finish shutdown.
 **The rule is a test.** An architecture test fails when `src` starts a background loop, timer or task outside
 the approved executor, trigger and exception list.
 
+**Amendment 2026-12-14: repairs use the same handoff.** A model migration on lane 1 rechunks entry rows. A
+repair job that rewrites those rows can restore old content if both run at once. Each such job
+(`RewritesEntries`) therefore closes lane 1 for its whole run. Background embedding stops until the job ends.
+
 ## Options not chosen
 
 - **One serial scheduler with its own clock (ADR-0173).** A long job blocks all others, and much background

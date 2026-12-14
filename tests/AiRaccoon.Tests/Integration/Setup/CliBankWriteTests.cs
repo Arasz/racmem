@@ -72,7 +72,10 @@ public sealed class CliBankWriteTests : IAsyncLifetime
         ProjectIdsRepairJob.JobName, // Ledger — ledger-drifts : --filter CliBankWriteLedgerDriftTests/CliBankWriteTests : DI job list.
         PromotionQueuePruneJob.JobName,
         PendingEmbedJob.JobName,
-        CodeReindexJob.JobName
+        CodeReindexJob.JobName,
+        WalCheckpointJob.JobName,
+        NoiseRetentionJob.JobName,
+        PromotionAndSearchQualityRetentionJob.JobName
     ];
 
     /// <summary>

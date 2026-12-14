@@ -1,279 +1,77 @@
-using AiRaccoon.Core.Memory;
-using AiRaccoon.Core.Memory.Filtering;
 using AiRaccoon.Core.Observability;
-using AiRaccoon.Core.SearchQuality;
 using AiRaccoon.Infrastructure.Sqlite;
-using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace AiRaccoon.Infrastructure.Maintenance;
 
 /// <summary>
-///     Bank maintenance loop: WAL checkpoint (TRUNCATE) at startup, shutdown and on the
-///     checkpoint cadence; VACUUM + ANALYZE on the vacuum cadence (ADR-0010); noise_entries
-///     retention purge on every pass (ADR-0029's TTL, never built until this task).
+///     Checkpoints the WAL once at start and once at shutdown (ADR-0010). The periodic checkpoint and
+///     the retention purges are maintenance jobs on the executor.
 /// </summary>
 public sealed partial class BankMaintenanceHostedService(
     ISqliteConnectionFactory factory,
-    TimeProvider timeProvider,
+    WalCheckpointJob checkpoint,
     IOperationTelemetry telemetry,
-    ILogger<BankMaintenanceHostedService> logger,
-    INoiseEntryStore noiseEntryStore,
-    IPromotionQueueStore promotionQueueStore,
-    ISearchQualityService searchQuality)
-    : BackgroundService
+    ILogger<BankMaintenanceHostedService> logger)
+    : IHostedService
 {
-    /// <summary>Contended checkpoints defer quickly instead of blocking the maintenance connection.</summary>
-    private const int CheckpointBusyTimeoutMs = 250;
-
-    /// <summary>Span name and `operation` tag of one maintenance pass.</summary>
+    /// <summary>Span name and `operation` tag of one checkpoint pass.</summary>
     internal const string OperationName = "bank.maintenance";
 
-    /// <summary>Completed after each maintenance pass (startup + ticks); test seam.</summary>
+    /// <summary>Completed after the startup checkpoint; test seam.</summary>
     internal TickSignal Ticks { get; } = new();
 
-    /// <summary>Completed once the periodic timer is armed; test seam (startup passes run before it).</summary>
-    internal TickSignal TimerArmed { get; } = new();
-
-    /// <summary>Completed after each post-tick interval re-read; test seam.</summary>
-    internal TickSignal IntervalReReads { get; } = new();
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
-        // Startup pass: one checkpoint before any traffic bounds the WAL for short-lived
-        // processes; a failure logs and must not abort startup.
+        // A failure logs and must not abort startup.
         try
         {
-            await RunOnceAsync(stoppingToken);
+            await RunOnceAsync(cancellationToken);
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            return;
-        }
-        catch (Exception ex)
-        {
-            Log.RunFailed(logger, ex);
+            Log.StartupCheckpointFailed(logger, ex);
         }
         finally
         {
             Ticks.Increment();
         }
-
-        using var timer = new PeriodicTimer(await ReadCheckpointIntervalSafeAsync(stoppingToken),
-            timeProvider);
-        TimerArmed.Increment();
-
-        await timer.RunTicksAsync(RunOnceAsync, ex => Log.RunFailed(logger, ex), stoppingToken,
-            Ticks.Increment, ReadCheckpointIntervalSafeAsync, IntervalReReads.Increment);
     }
 
-    public override async Task StopAsync(CancellationToken cancellationToken)
+    public async Task StopAsync(CancellationToken cancellationToken)
     {
         try
         {
-            await using var connection = await factory.OpenBankAsync(cancellationToken);
-            try
-            {
-                await RunCheckpointAsync(connection, cancellationToken);
-            }
-            finally
-            {
-                await RestoreBusyTimeoutAsync(connection, CancellationToken.None);
-            }
+            await CheckpointAsync(cancellationToken);
         }
         catch (Exception ex)
         {
             Log.ShutdownCheckpointFailed(logger, ex);
         }
-
-        await base.StopAsync(cancellationToken);
     }
 
-    /// <summary>One maintenance pass: WAL checkpoint, then vacuum+analyze if due. Test seam.</summary>
-    internal async Task RunOnceAsync(CancellationToken cancellationToken) => await telemetry.RunPassAsync(OperationName, RunPassAsync, cancellationToken);
+    /// <summary>The startup checkpoint pass. Test seam.</summary>
+    internal async Task RunOnceAsync(CancellationToken cancellationToken) => await telemetry.RunPassAsync(
+        OperationName, async (pass, token) =>
+        {
+            // The checkpoint runs on every pass, so every pass earns its span.
+            pass.NoteWork();
+            await CheckpointAsync(token);
+        }, cancellationToken);
 
-    private async Task RunPassAsync(IOperationScope pass, CancellationToken cancellationToken)
+    private async Task CheckpointAsync(CancellationToken cancellationToken)
     {
-        // Hourly-or-slower cadence (WP13 span-volume fix): spanning every pass costs nothing here,
-        // so every pass is worth reading rather than distinguishing checkpoint-only from vacuumed.
-        pass.NoteWork();
         await using var connection = await factory.OpenBankAsync(cancellationToken);
-        try
-        {
-            await RunCheckpointAsync(connection, cancellationToken);
-            await PurgeExpiredNoiseEntriesAsync(cancellationToken);
-            await PurgeExpiredRetentionAsync(connection, cancellationToken);
-        }
-        finally
-        {
-            // The connection returns to the pool: restore the factory's busy timeout so a
-            // future borrower never inherits the maintenance connection's short one.
-            await RestoreBusyTimeoutAsync(connection, CancellationToken.None);
-        }
+        await checkpoint.RunAsync(connection, cancellationToken);
     }
-
-    /// <summary>
-    ///     Wal-checkpoint (TRUNCATE), reading the returned busy|log|checkpointed tuple:
-    ///     busy&gt;0 means readers/writers pin the WAL — defer (Warning), never an error.
-    /// </summary>
-    private async Task RunCheckpointAsync(SqliteConnection connection, CancellationToken cancellationToken)
-    {
-        // A short busy timeout defers a contended checkpoint instead of blocking the
-        // maintenance connection for seconds; the next tick retries.
-        await using (var busy = connection.CreateCommand())
-        {
-            busy.CommandText = $"PRAGMA busy_timeout={CheckpointBusyTimeoutMs}";
-            await busy.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        await using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        await reader.ReadAsync(cancellationToken);
-        var busyFrames = reader.GetInt32(0);
-        if (busyFrames > 0)
-        {
-            Log.CheckpointDeferred(logger, busyFrames);
-        }
-        else
-        {
-            Log.Checkpoint(logger);
-        }
-    }
-
-    /// <summary>
-    ///     Age-bounds the two tables that grew without one (ADR-0055). Same log-and-continue
-    ///     discipline as the noise purge: retention is housekeeping, never a reason to fail a pass.
-    /// </summary>
-    private async Task PurgeExpiredRetentionAsync(SqliteConnection connection, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var now = timeProvider.GetUtcNow().ToUnixTimeSeconds();
-
-            var discardDays = await ReadIntervalAsync(connection,
-                BankMaintenanceConfigKeys.PromotionDiscardRetentionDaysGlobal,
-                BankMaintenanceConfigKeys.ParsePromotionDiscardRetentionDays, cancellationToken);
-            var discards = await promotionQueueStore
-                .PurgeOldDiscardsAsync(now, discardDays, cancellationToken);
-            if (discards > 0)
-            {
-                Log.PromotionDiscardsPurged(logger, discards, discardDays);
-            }
-
-            var qualityDays = await ReadIntervalAsync(connection,
-                BankMaintenanceConfigKeys.SearchQualityRetentionDaysGlobal,
-                BankMaintenanceConfigKeys.ParseSearchQualityRetentionDays, cancellationToken);
-            var quality = await searchQuality
-                .PurgeOlderThanAsync(now, qualityDays, cancellationToken);
-            if (quality > 0)
-            {
-                Log.SearchQualityPurged(logger, quality, qualityDays);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            Log.RetentionPurgeFailed(logger, ex);
-        }
-    }
-
-    /// <summary>
-    ///     ADR-0029's retention TTL, never built until this task: noise_entries would otherwise
-    ///     accumulate forever. A failure logs and never blocks the checkpoint/vacuum pass — same
-    ///     silent-failure discipline as the retention purge below.
-    /// </summary>
-    private async Task PurgeExpiredNoiseEntriesAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            var now = timeProvider.GetUtcNow().ToUnixTimeSeconds();
-            var purged = await noiseEntryStore.PurgeExpiredAsync(now, cancellationToken);
-            if (purged > 0)
-            {
-                Log.NoiseEntriesPurged(logger, purged);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            Log.NoiseEntryPurgeFailed(logger, ex);
-        }
-    }
-
-    /// <summary>Re-applies the factory's busy timeout (5000 ms) before the connection returns to the pool.</summary>
-    private static async Task RestoreBusyTimeoutAsync(SqliteConnection connection, CancellationToken cancellationToken)
-    {
-        await using var busy = connection.CreateCommand();
-        busy.CommandText = "PRAGMA busy_timeout=5000";
-        await busy.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    private Task<TimeSpan> ReadCheckpointIntervalSafeAsync(CancellationToken cancellationToken) =>
-        BackgroundLoop.ReadOrFallbackAsync(async ct =>
-            {
-                await using var connection = await factory.OpenBankAsync(ct);
-                var minutes = await ReadIntervalAsync(connection,
-                    BankMaintenanceConfigKeys.CheckpointIntervalMinutesGlobal,
-                    BankMaintenanceConfigKeys.ParseCheckpointIntervalMinutes, ct);
-                return TimeSpan.FromMinutes(minutes);
-            },
-            TimeSpan.FromMinutes(BankMaintenanceConfigKeys.DefaultCheckpointIntervalMinutes),
-            ex => Log.IntervalReadFailed(logger, ex), cancellationToken);
-
-    private static async Task<int> ReadIntervalAsync(SqliteConnection connection, string key,
-        Func<string?, int> parse, CancellationToken cancellationToken) =>
-        parse(await connection.ReadSettingAsync(key, cancellationToken));
 
     private static partial class Log
     {
-        [LoggerMessage(EventId = 510, Level = LogLevel.Information, Message = "Bank WAL checkpoint complete")]
-        public static partial void Checkpoint(ILogger logger);
-
-        [LoggerMessage(EventId = 511, Level = LogLevel.Warning,
-            Message = "Bank WAL checkpoint deferred: {Busy} frames busy (readers or a writer pin the WAL)")]
-        public static partial void CheckpointDeferred(ILogger logger, int busy);
-
-        [LoggerMessage(EventId = 512, Level = LogLevel.Information, Message = "Bank vacuum + analyze complete")]
-        public static partial void Vacuum(ILogger logger);
-
-        [LoggerMessage(EventId = 516, Level = LogLevel.Warning,
-            Message = "Bank vacuum deferred: the bank is busy (retries next tick)")]
-        public static partial void VacuumDeferred(ILogger logger);
-
-        [LoggerMessage(EventId = 513, Level = LogLevel.Error, Message = "Bank maintenance run failed")]
-        public static partial void RunFailed(ILogger logger, Exception exception);
-
-        [LoggerMessage(EventId = 514, Level = LogLevel.Warning,
-            Message = "Maintenance interval read failed; falling back to the default")]
-        public static partial void IntervalReadFailed(ILogger logger, Exception exception);
+        [LoggerMessage(EventId = 513, Level = LogLevel.Error, Message = "Startup checkpoint failed")]
+        public static partial void StartupCheckpointFailed(ILogger logger, Exception exception);
 
         [LoggerMessage(EventId = 515, Level = LogLevel.Warning, Message = "Shutdown checkpoint failed")]
         public static partial void ShutdownCheckpointFailed(ILogger logger, Exception exception);
-
-        [LoggerMessage(EventId = 520, Level = LogLevel.Information, Message = "Noise entry retention purge removed {Count} expired row(s)")]
-        public static partial void NoiseEntriesPurged(ILogger logger, int count);
-
-        [LoggerMessage(EventId = 521, Level = LogLevel.Warning, Message = "Noise entry retention purge failed; retried on the next tick")]
-        public static partial void NoiseEntryPurgeFailed(ILogger logger, Exception exception);
-
-        [LoggerMessage(EventId = 522, Level = LogLevel.Information,
-            Message = "Promotion-discard retention purge removed {Count} row(s) past {RetentionDays} day(s) whose entry is gone")]
-        public static partial void PromotionDiscardsPurged(ILogger logger, int count, int retentionDays);
-
-        [LoggerMessage(EventId = 523, Level = LogLevel.Information,
-            Message = "Search-quality retention purge removed {Count} row(s) past {RetentionDays} day(s)")]
-        public static partial void SearchQualityPurged(ILogger logger, int count, int retentionDays);
-
-        [LoggerMessage(EventId = 524, Level = LogLevel.Warning,
-            Message = "Retention purge failed; retried on the next tick")]
-        public static partial void RetentionPurgeFailed(ILogger logger, Exception exception);
     }
 }
