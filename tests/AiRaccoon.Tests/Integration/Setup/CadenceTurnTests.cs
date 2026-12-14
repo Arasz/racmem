@@ -60,7 +60,7 @@ public sealed class CadenceTurnTests : IDisposable
 
         (await telemetry.Turns.WaitAsync(1, Patience, ct)).ShouldBeTrue("one tick runs one turn");
         (await trigger.Waits.WaitAsync(2, Patience, ct)).ShouldBeTrue();
-        await executor.StopAsync(ct);
+        await executor.StopAsync(ct).WaitAsync(Patience, ct);
         telemetry.Turns.Count.ShouldBe(1);
     }
 }

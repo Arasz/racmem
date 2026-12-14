@@ -39,13 +39,13 @@ public sealed class SweepTaskTests : IDisposable
     private readonly CadenceTrigger<SweepRequest> _trigger;
     private readonly TurnTelemetry _telemetry = new(SweepTask.OperationName);
     private readonly SqliteMemoryStore _store;
-    private readonly FakeTimeProvider _time;
+    private readonly CountingTimeProvider _time;
 
     public SweepTaskTests()
     {
         var options = TestData.CreateInfrastructureOptions(_dataRoot);
         var factory = new SqliteConnectionFactory(options, NullKeyProvider.Resolver(options));
-        _time = new FakeTimeProvider(FixedNow);
+        _time = new CountingTimeProvider(FixedNow);
         _store = TestData.CreateMemoryStore(factory,
             new FakeLogger<SqliteMemoryStore>(), new SqliteMemorySourceStore(factory), new SingleChunkChunker(), _time, TestData.CreateEmbeddingService(), null, null, null, null, null, null, null);
         var sweep = new SweepTask(_store, new SweepService(_store, _time), TestData.NewRequestPump<SweepRequest>(), _time,
@@ -82,12 +82,13 @@ public sealed class SweepTaskTests : IDisposable
 
         _time.Advance(TimeSpan.FromHours(IntervalHours - 1));
 
-        (await _trigger.Waits.WaitAsync(2, TimeSpan.FromSeconds(2), ct))
-            .ShouldBeFalse("a second wait means the trigger ticked before the interval ended");
+        // Advance runs a due timer's callback before it returns, so the count is final here.
+        _time.Fired.ShouldBe(0, "the trigger's timer fired before the interval ended");
         (await RemainingHashesAsync()).ShouldContain(hash);
         _time.Advance(TimeSpan.FromHours(1));
+        _time.Fired.ShouldBe(1);
         (await _telemetry.Turns.WaitAsync(1, Deadline, ct)).ShouldBeTrue();
-        await _executor.StopAsync(ct);
+        await _executor.StopAsync(ct).WaitAsync(Deadline, ct);
         (await RemainingHashesAsync()).ShouldNotContain(hash);
     }
 
@@ -134,7 +135,7 @@ public sealed class SweepTaskTests : IDisposable
         _time.Advance(TimeSpan.FromHours(IntervalHours));
 
         (await _telemetry.Turns.WaitAsync(1, Deadline, cancellationToken)).ShouldBeTrue();
-        await _executor.StopAsync(cancellationToken);
+        await _executor.StopAsync(cancellationToken).WaitAsync(Deadline, cancellationToken);
     }
 
     private async Task<IReadOnlyList<string>> RemainingHashesAsync()
@@ -142,5 +143,20 @@ public sealed class SweepTaskTests : IDisposable
         var entries = await _store.ListContextAsync(ProjectId, ContextNaming.ProjectContext(ProjectId),
             TestContext.Current.CancellationToken);
         return [.. entries.Select(e => e.Hash)];
+    }
+
+    /// <summary>Counts timer callbacks; the trigger's periodic timer is the only one on this clock.</summary>
+    private sealed class CountingTimeProvider(DateTimeOffset start) : FakeTimeProvider(start)
+    {
+        private int _fired;
+
+        public int Fired => Volatile.Read(ref _fired);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            base.CreateTimer(s =>
+            {
+                Interlocked.Increment(ref _fired);
+                callback(s);
+            }, state, dueTime, period);
     }
 }

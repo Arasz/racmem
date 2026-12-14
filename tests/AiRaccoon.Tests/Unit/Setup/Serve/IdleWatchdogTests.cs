@@ -24,6 +24,8 @@ namespace AiRaccoon.Tests.Unit.Setup.Serve;
 [Trait(TestCategories.Speed, TestCategories.Fast)]
 public sealed class IdleWatchdogTests
 {
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
+
     private static readonly DateTimeOffset FixedNow = new(2026, 8, 6, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
@@ -46,7 +48,7 @@ public sealed class IdleWatchdogTests
         lifetime.StopCalls.ShouldBe(0);
 
         await cts.CancelAsync();
-        await run;
+        await run.WaitAsync(Patience, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -70,7 +72,7 @@ public sealed class IdleWatchdogTests
         await WaitUntilAsync(() => lifetime.StopCalls == 1, "the first tick strictly past the deadline");
 
         await cts.CancelAsync();
-        await run;
+        await run.WaitAsync(Patience, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -102,7 +104,7 @@ public sealed class IdleWatchdogTests
         await WaitUntilAsync(() => lifetime.StopCalls == 1, "the 2.5s tick to fire past the deadline");
 
         await cts.CancelAsync();
-        await run;
+        await run.WaitAsync(Patience, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -128,7 +130,7 @@ public sealed class IdleWatchdogTests
         await WaitUntilAsync(() => lifetime.StopCalls == 1, "a tick past the reset deadline");
 
         await cts.CancelAsync();
-        await run;
+        await run.WaitAsync(Patience, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -171,8 +173,8 @@ public sealed class IdleWatchdogTests
         await WaitUntilAsync(() => lifetime.StopCalls == 1, "the first tick past the deadline");
 
         await cts.CancelAsync();
-        await watchdogRun;
-        await extractionRun;
+        await watchdogRun.WaitAsync(Patience, TestContext.Current.CancellationToken);
+        await extractionRun.WaitAsync(Patience, TestContext.Current.CancellationToken);
     }
 
     [Fact]
