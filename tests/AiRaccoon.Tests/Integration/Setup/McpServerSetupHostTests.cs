@@ -155,8 +155,6 @@ public class McpServerSetupHostTests : IAsyncLifetime
             .Where(t => t is { IsAbstract: false, IsInterface: false } && typeof(IBackgroundTask).IsAssignableFrom(t))
             .ToList();
 
-        declared.ShouldContain(typeof(SweepTask));
-        declared.ShouldContain(typeof(ExtractionTask));
         declared.ShouldContain(typeof(MaintenancePollTask));
         host.Services.GetServices<IBackgroundTask>().Select(t => t.GetType()).ShouldBe(declared, ignoreOrder: true);
     }

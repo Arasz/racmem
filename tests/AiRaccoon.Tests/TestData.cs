@@ -341,6 +341,9 @@ public static class TestData
     public static InfrastructureOptions CreateInfrastructureOptions(string dataRoot, string rid = "osx-arm64") => new() { DataRoot = dataRoot, Rid = rid, Scope = InstallScope.User };
 
     /// <summary>A background scheduler that runs only <paramref name="task" />.</summary>
+    /// <summary>A coalescing queue for a request type that carries no data.</summary>
+    public static EventPump<TRequest> NewRequestPump<TRequest>() => new(new PumpTopic(1, 1, true));
+
     /// <summary>An executor whose only topic is the given turn, on lane 1.</summary>
     public static Executor ExecuteAlone(ILaneTurn turn) => new(new ExecutorLanes([turn.CreateTopic()], []), [],
         TestTelemetry.None, NullLogger<Executor>.Instance);

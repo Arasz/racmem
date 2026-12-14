@@ -239,9 +239,17 @@ internal static partial class AppRegistrations
         /// <summary>The executor and the topics of its two lanes, in the order each lane visits them.</summary>
         private void RegisterExecutor()
         {
+            services.AddSingleton<IEventPump<SweepRequest>>(new EventPump<SweepRequest>(new PumpTopic(1, 1, true)));
+            services.AddSingleton<IEventPump<ExtractionRequest>>(
+                new EventPump<ExtractionRequest>(new PumpTopic(1, 1, true)));
             services.AddSingleton(static sp => new ExecutorLanes(
                 [sp.GetRequiredService<EmbedDrainTurn>().CreateTopic()],
-                []));
+                [
+                    sp.GetRequiredService<SweepTask>().CreateTopic(),
+                    sp.GetRequiredService<ExtractionTask>().CreateTopic()
+                ]));
+            services.AddSingleton(static sp => sp.GetRequiredService<SweepTask>().CreateTrigger());
+            services.AddSingleton(static sp => sp.GetRequiredService<ExtractionTask>().CreateTrigger());
             services.AddHostedService<Executor>();
         }
 
@@ -398,8 +406,8 @@ internal static partial class AppRegistrations
         /// <summary>Background loops for the long-lived web host — the sole surviving host shape, so always registered.</summary>
         private void RegisterLongLivedBackgroundServices()
         {
-            services.AddSingleton<IBackgroundTask, ExtractionTask>();
-            services.AddSingleton<IBackgroundTask, SweepTask>();
+            services.AddSingleton<ExtractionTask>();
+            services.AddSingleton<SweepTask>();
             services.AddHostedService<BackgroundScheduler>();
         }
 

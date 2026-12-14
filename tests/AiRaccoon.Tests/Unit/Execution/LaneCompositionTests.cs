@@ -1,3 +1,5 @@
+using AiRaccoon.Infrastructure.Extraction;
+using AiRaccoon.Infrastructure.Degradation;
 using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Embedding;
@@ -30,7 +32,7 @@ public sealed class LaneCompositionTests : IDisposable
         var lanes = provider.GetRequiredService<ExecutorLanes>();
 
         lanes.Embedding.Select(t => t.RequestType).ShouldBe([typeof(EmbedDrainRequest)]);
-        lanes.Other.Select(t => t.RequestType).ShouldBeEmpty();
+        lanes.Other.Select(t => t.RequestType).ShouldBe([typeof(SweepRequest), typeof(ExtractionRequest)]);
         var all = lanes.Embedding.Concat(lanes.Other).ToList();
         all.ShouldNotContain(t => t.RequestType == typeof(LogEntry) || t.RequestType == typeof(Measurement));
     }

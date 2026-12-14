@@ -1,7 +1,6 @@
 # Plan: ADR-0174 slice 2, existing tasks run through the executor
 
-Date: 2026-12-13. Branch `task/air-existing-tasks-run-through-executor`, PR into `feature/execution-scheduler`.
-Inputs: [ADR-0174](../../../adr/0174-all-background-work-goes-through-a-two-lane-executor.md),
+Date: 2026-12-13. Inputs: [ADR-0174](../../../adr/0174-all-background-work-goes-through-a-two-lane-executor.md),
 [scheduler plan](2026-12-13-background-scheduler-plan.md) row 2, `docs/features/execution-scheduler/`.
 Out of scope: tool completion contract (slice 5), sweep and extraction bounds (5, 6), digests (3), priority (4).
 
@@ -13,14 +12,11 @@ Out of scope: tool completion contract (slice 5), sweep and extraction bounds (5
   promotion and search-quality retention, `RunDueAsync`, and a checkpoint after a job ran. It also checkpoints
   at start and in `StopAsync`. EventIds 510-516, 520-524. `MaintenanceJobRunner._pass` makes it and the poll
   single-flight. `PendingEmbedJob` is last in the job list so it sees rows that earlier jobs made pending.
-- `ModelMigrationJob.HasWorkAsync` calls `ReconcileFingerprintAsync` (can write); `RunAsync` calls the model.
-  The repair jobs do not call the model. Requested repairs are durable `repair_requests` rows; run-once jobs
-  are stamped in `maintenance_jobs`.
-- `LogFlusher`, `MetricsFlusher`: `BackgroundService` + `PeriodicTimer`; `PassDeadline` 8 s per pass,
-  `ShutdownFlushTimeout` 5 s for the final flush. Log buffer default 2,048, pump ceiling 16,384. Host stop
-  budget `ShutdownEndpoint.DrainWindow` 10 s. Stop order (reverse registration): shutdown checkpoint,
-  scheduler, final log flush, final metrics flush. Metrics go last: `RecordDroppedTotal` writes into them.
-- `IEventPump<T>` does not say whether it coalesces; `LaneTopic<T>` accepts any pump.
+- `ModelMigrationJob.HasWorkAsync` can write (fingerprint reconcile); `RunAsync` calls the model; repairs do
+  not. Requested repairs are `repair_requests` rows; run-once jobs are stamped in `maintenance_jobs`.
+- Flushers: `BackgroundService` + `PeriodicTimer`; `PassDeadline` 8 s cancels a pass, `ShutdownFlushTimeout`
+  5 s; log buffer 2,048 (ceiling 16,384); host stop budget 10 s. Stop order: shutdown checkpoint, scheduler,
+  final log flush, final metrics flush (`RecordDroppedTotal` writes into the metrics buffer).
 
 ## Target shape
 
@@ -29,8 +25,7 @@ Out of scope: tool completion contract (slice 5), sweep and extraction bounds (5
 | 1 | embed drain, model migration | `EmbedDrainRequest(Corpus)` (exists), `ModelMigrationRequest` |
 | 2 | log flush, metrics flush, maintenance check, maintenance job, sweep, extraction | `LogFlushRequest`, `MetricsFlushRequest`, `MaintenanceCheckRequest`, `MaintenanceJobRequest(Name)`, `SweepRequest`, `ExtractionRequest` |
 
-Each type lives beside the concept it serves (`Logging/`, `Metrics/`, `Maintenance/`, `Degradation/`,
-`Extraction/`). `Execution/` holds only `Executor`, `Lane`, `LaneTopic`, `LaneAdmission`, `CadenceTrigger<T>`.
+Each type lives beside its concept; `Execution/` holds only the executor, lanes, admission and the trigger.
 
 - `Executor`: the one `BackgroundService`; `ExecuteAsync` awaits `Task.WhenAll` of both lanes and every
   trigger (no `Task.Run`). `CadenceTrigger<T>`: one `PeriodicTimer`, re-reads its interval each tick, keeps
@@ -41,13 +36,12 @@ Each type lives beside the concept it serves (`Logging/`, `Metrics/`, `Maintenan
 - `MaintenanceJobRequest(Name)` turn: `MaintenanceJobRunner.RunJobAsync` (run, stamp on success, rows gauge).
   When the job returns `createdWork`, queue `EmbedDrainRequest` for both corpora. This replaces the
   "PendingEmbedJob is last" rule.
-- `ModelMigrationRequest` lane 1 turn: `HasWorkAsync` (the reconcile write) then `RunAsync`, so the reconcile
-  and the model run in turn with embed turns. One model caller.
+- `ModelMigrationRequest` lane 1 turn: `HasWorkAsync` (the reconcile write); `RunAsync` only when it returns
+  true, as the runner does today. Reconcile and model run in turn with embed turns: one model caller.
 - Lag: `LaneTopic` records `scheduler.{topic}.lag` = 1 while its pump holds a request, else 0, after each turn.
 
-**Lock order (decision).** `LaneAdmission` is taken before any other lock, always. `_pass` is deleted in
-step 6: after that each job has one consumer, and a lane 1 migration turn waiting on `_pass` behind a lane 2
-vacuum that waits on admission would deadlock.
+**Lock order (decision).** `LaneAdmission` comes before any other lock. Step 6 deletes `_pass`: a lane 1
+migration waiting on it behind a lane 2 vacuum that waits on admission would deadlock.
 
 ## What runs where until slices 5 and 6
 
@@ -75,7 +69,8 @@ topic, and no `LogEntry` or `Measurement` request type. Mutation: register `Lane
 ## Sub-steps, one commit each
 
 Each piece of work leaves its old runner in the commit where it joins a lane. "Gate" = exact strings in
-`BackgroundWorkGateTests.Approved` (verified against the file). Move each kept entry out of the "To move" group. EventIds 544-546 and 992 are unused and
+`BackgroundWorkGateTests.Approved`; copy them from the file at commit time, the forms below are not yet
+checked against it. EventIds 544-546 and 992 are unused and
 not reserved in `docs/reference/logging-event-ids.md` (checked 2026-12-13); each step updates that doc.
 
 ### Step 1. Executor host, cadence trigger, embed drain on lane 1, drain lag figure
@@ -113,9 +108,16 @@ question 4). Code: `SweepTask.cs`, `ExtractionTask.cs` drop `IBackgroundTask`; n
 
 ### Step 3. Vacuum handoff with lane 1
 
-`Execution/LaneAdmission` (`SemaphoreSlim(1,1)`). Lane 1 takes it before it drains a request, so queued work
-stays queued. `VacuumJob` and `Vec0ReclaimJob` take it before `VACUUM`, outside any transaction, run the
-post-vacuum TRUNCATE checkpoint inside the hold, and release in `finally`. Tests (fail: no gate):
+`Execution/LaneAdmission` has an explicit state, not a bare semaphore: `_closed` and `_activeTurns` under one
+lock. Lane 1 calls `EnterTurnAsync` before it drains a request; under the lock it is admitted only when not
+closed, else it waits for `Open`. Queued work stays queued. `CloseAsync` (vacuum side) sets `_closed` under
+the same lock first, then waits for `_activeTurns` to reach 0. `Open` clears it and wakes lane 1. Closing is
+thus atomic with respect to the start of any lane 1 turn (ADR-0174, spec.json). `VacuumJob` and
+`Vec0ReclaimJob` call `CloseAsync` before `VACUUM`, outside any transaction, run the post-vacuum TRUNCATE
+checkpoint while closed, and call `Open` in `finally`. Tests (fail: no type):
+- `ALane1Turn_CannotStartWhileVacuumWaitsForTheActiveTurn`: turn A admitted; `CloseAsync` started and
+  pending; a second `EnterTurnAsync` called. Expect it still pending after A exits and `CloseAsync`
+  completes, and admitted only after `Open`. Mutation: set `_closed` after the wait (or a bare semaphore).
 - `Vacuum_ArrivesDuringALane1Turn_WaitsForTheTurn_ThenBlocksNewTurns`;
   `ALane1Turn_ArrivesDuringVacuum_StaysQueued_AndRunsAfterRelease` (both arrival orders, overlap counter 0).
 - `Vacuum_ReleasesAdmission_OnSuccess|OnFailure|OnCancellation` (theory). Mutation: drop the `finally`.
@@ -147,6 +149,8 @@ Tests (fail: no maintenance topics):
 - `AJobThatCreatesWork_QueuesTheEmbedDrain` replaces `EmbedSweepAfterJobsTests`'
   `APassWhoseJobCreatesPendingRows_SignalsTheDrainInTheSamePass`, which goes red here.
 - `ModelMigration_RunsOnLane1_NeverBesideAnEmbedTurn`.
+- `ModelMigrationTurn_HasWorkFalse_DoesNotCallRunAsync` (fake job, run counter 0). Fails: no turn.
+  Mutation: call `RunAsync` without the check.
 - `VacuumOnLane2_AndModelMigrationOnLane1_BothComplete_InEitherArrivalOrder` (10 s timeout). Mutation:
   take `_pass` before the gate; it hangs.
 - `BankMaintenance_RunsNoJobs`. Mutation: put the `RunDueAsync` call back.
@@ -176,21 +180,29 @@ EventIds: 513 and 514 retire; 515 stays.
 
 ### Step 9. Log flush on lane 2, 16,384 default, final log flush in the executor
 
-`LogFlushRequest` turn: at most `PassRowCap` (2,000) rows under `PassDeadline` (8 s per turn, as today); if
-rows remain after the save, queue `LogFlushRequest` again. A `SemaphoreSlim(1)` in `LogFlusher` is sink
+`LogFlushRequest` turn: at most `PassRowCap` (2,000) rows; if rows remain after the save, queue
+`LogFlushRequest` again. Owner ruling (spec.json): the budget is work units; a time overrun is reported and
+the turn is not cancelled. So `PassDeadline` no longer cancels a regular turn (today a cancelled pass counts
+its rows as dropped); it becomes the expected time for the `LaneTopic` overrun warning (544). Store failures
+still count unwritten rows as dropped. `ShutdownFlushTimeout` keeps its meaning and still cancels the final flush. A `SemaphoreSlim(1)` in `LogFlusher` is sink
 ownership. `Executor.StopAsync`: stop triggers and lane admission, then the final log flush waits for the
 sink for `min(ShutdownFlushTimeout, remaining host budget)`; if still owned, log 992 and count queued rows as
 dropped (991); then `base.StopAsync`. `LogConfigKeys.DefaultBufferCapacity` = 16,384.
 - `ABurstOf10000_IntoAnEmptyDefaultBuffer_DuringABlockedLane2_ReachesStorageOnce` (a barrier test topic holds
   lane 2). Expect 10,000 stored once, `DroppedCount` 0. Fails today: 2,048 drops 7,952. Mutation: 2,048.
 - `AFlushTurn_TakesAtMost2000Rows_AndRequestsAFollowUp`. Mutation: remove the re-queue.
+- `AFlushTurn_PastPassDeadline_IsNotCancelled_SavesEveryRow_AndReportsAnOverrun` (store advances the fake
+  clock 10 s). Fails today: the deadline cancels, rows count as dropped. Mutation: link the deadline token.
 - `Lane2_RunsAnotherTopicBetweenFlushTurns` (test topic). Mutation: loop the flush inside one turn.
 - `FinalFlush_WaitsForTheActiveFlushToReleaseTheSink` (no concurrent save). Mutation: skip the wait.
 - `FinalFlush_SinkStillOwnedAtTheDeadline_Logs992_AndStopReturns` (fake clock, hanging store).
 - `FinalFlush_GetsTheSmallerOfShutdownFlushTimeoutAndTheRemainingBudget`; `FinalFlush_RunsAfterTheShutdownCheckpoint`.
 - `ParseBufferCapacity_Absent_Is16384`. Existing `LogFlusherTests` move to the turn.
 Code: `LogFlusher.cs`, new `Logging/LogFlushRequest.cs`, `LogConfigKeys.cs`, `Executor.cs`, registrations,
-`docs/how-to/configure-ai-raccoon-server.md`, `docs/how-to/read-error-logs.md` (2,048).
+`docs/how-to/configure-ai-raccoon-server.md`, `docs/how-to/read-error-logs.md` (2,048), and an ADR-0156
+amendment: (d) says "a pass is bounded by a row cap (2,000) and a deadline (8 s)", and `MetricsFlusher`
+cites (a) for its deadline. Both change to: a turn is bounded by rows; with 500-row chunks and the 5 s busy
+timeout, a busy bank holds a 2,000-row turn for about 20 s at most; 8 s is a reported overrun, not a stop.
 Gate removed: `AiRaccoon.Infrastructure/Logging/LogFlusher.cs: : BackgroundService x1`,
 `AiRaccoon.Infrastructure/Logging/LogFlusher.cs: new PeriodicTimer( x1`,
 `AiRaccoon/Setup/AppRegistrations.cs: AddHostedService<LogFlusher> x1`. EventIds: 992 added; 990 now means
@@ -198,9 +210,12 @@ Gate removed: `AiRaccoon.Infrastructure/Logging/LogFlusher.cs: : BackgroundServi
 
 ### Step 10. Metrics flush on lane 2, final metrics flush last
 
-Same shape: `MetricsFlushRequest`, sample on turn, `PassDeadline` per turn, final flush after the final log
+Same shape: `MetricsFlushRequest`, sample on turn. Today a pass drains the whole buffer (`DrainAll`, up to
+100,000 rows, 200 chunks); a turn now takes at most a row cap (5,000 rows, 10 chunks, open question 5) and
+queues a follow-up when rows remain. `PassDeadline` reports, never cancels. Final flush after the final log
 flush with `min(ShutdownFlushTimeout, remaining)`. Tests: `MetricsFlush_ACadenceTick_RunsOneTurn` (fails: no
-topic), `FinalMetricsFlush_RunsAfterFinalLogFlush_AndHoldsTheLogDropCount` (mutation: swap the two);
+topic), `AMetricsTurn_TakesAtMost5000Rows_AndRequestsAFollowUp` (fails: drains all; mutation: `DrainAll`),
+`AMetricsTurn_PastPassDeadline_IsNotCancelled` (mutation: link the token), `FinalMetricsFlush_RunsAfterFinalLogFlush_AndHoldsTheLogDropCount` (mutation: swap the two);
 `MetricsFlusherTests` move. Gate removed: `AiRaccoon.Infrastructure/Metrics/MetricsFlusher.cs: : BackgroundService x1`,
 `AiRaccoon.Infrastructure/Metrics/MetricsFlusher.cs: new PeriodicTimer( x1`, `AiRaccoon/Setup/AppRegistrations.cs: AddHostedService<MetricsFlusher> x1`.
 EventIds: none.
@@ -209,21 +224,26 @@ Then one line in `docs/changelog/6.1.0-one-scheduler-runs-background-tasks.md` (
 
 ## PR split if one review is too large
 
-- PR A, steps 1-2: host, trigger, drain figure, and the three scheduler tasks that move unchanged.
-- PR B, steps 3-8: handoff, 4-hour default, maintenance. Steps 3-4 can also go alone after PR A.
-- PR C, steps 9-10: flushes and shutdown. Depends only on step 1.
+PR A = steps 1-2 (host, trigger, moved tasks). PR B = steps 3-8 (handoff, 4 h, maintenance; 3-4 can go
+alone). PR C = steps 9-10 (flushes, shutdown; needs only step 1).
 
 ## Open questions, with the recommended answer
 
 1. Cadence checkpoint and purges: ledger jobs (step 8) or one `BankUpkeepRequest` turn? Recommend ledger jobs.
 2. Model migration is unbounded on lane 1 and stops the embed drain for its run. Recommend accept now
    (owner accepts delays), bound it in a later slice.
-3. The feature says the log flush "runs last"; the drop count needs metrics after logs. Recommend final log
-   flush, then final metrics flush, and correct the feature text.
-4. Sweep and extraction catch all errors and return, so `LaneTopic` never retries them. Recommend keep this
+3. Sweep and extraction catch all errors and return, so `LaneTopic` never retries them. Recommend keep this
    until slices 5 and 6 rewrite those turns.
-5. Should a `repair_requests` write or a full log buffer also submit a request? Recommend no; keep the 15 s
+4. Should a `repair_requests` write or a full log buffer also submit a request? Recommend no; keep the 15 s
    check and 30 s flush cadence.
+5. Metrics rows per turn: recommend 5,000 (busy worst case about 50 s; 20 turns empty a full default buffer).
+6. Nothing bounds a regular flush turn against a store that hangs without a busy error: `SqliteCommand.Cancel`
+   does nothing and the deadline no longer cancels. Recommend accept: the overrun warning reports it, lane 1
+   still runs, and the shutdown deadline still bounds stop. A hard stop needs `sqlite3_interrupt` (later).
 
-Simpler shapes considered: keep `BackgroundScheduler` as the trigger source (keeps a second clock, against
-the ADR); one maintenance request for all due jobs (one failing job would drop the rest). Neither is used.
+**Decided by the owner, 2026-12-13:** the final log flush runs first, then the final metrics flush (the log
+drop count goes into the measurement buffer). Step 10 corrects the feature text that says the log flush
+"runs last".
+
+Simpler shapes considered and not used: `BackgroundScheduler` as trigger source (a second clock); one
+maintenance request for all due jobs (one failing job would drop the rest).

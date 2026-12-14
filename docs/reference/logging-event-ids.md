@@ -9,10 +9,13 @@ or `3` exists anywhere in the solution today.
 
 ## Status: measured, zero duplicates
 
-Measured directly against `src/` on this branch: **247** `[LoggerMessage]`-attributed
+Measured directly against `src/` on this branch: **248** `[LoggerMessage]`-attributed
 methods, every one carrying an explicit `EventId`, **zero duplicates**. The table below
 is that measurement, not a hand-maintained list — see "How this table is produced"
 below to reproduce it.
+
+(Remeasured 2026-12-13, task/air-existing-tasks-run-through-executor: **248**. `SweepTask` takes 535 (a sweep
+run that failed), the id and message it had before the scheduler.)
 
 (Remeasured 2026-12-13, task/air-existing-tasks-run-through-executor: **247**. `LaneTopic` takes 544 (a turn that
 overran), `CadenceTrigger` 545 (an interval read that failed) and `Executor` 546 (a lane or trigger that stopped).)

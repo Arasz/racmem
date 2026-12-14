@@ -3,11 +3,12 @@ using AiRaccoon.Core.Degradation;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Degradation;
-using AiRaccoon.Infrastructure.Scheduling;
 using AiRaccoon.Infrastructure.Embedding;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Sqlite;
 using AiRaccoon.Tests.TestHelpers;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
@@ -38,7 +39,9 @@ public sealed class SweepCodeCorpusNonInterferenceTests : IDisposable
 
     private readonly string _bankPath;
     private readonly string _dataRoot = TestData.CreateTempRoot("sweep-code-non-interference");
-    private readonly BackgroundScheduler _scheduler;
+    private readonly Executor _executor;
+    private readonly CadenceTrigger<SweepRequest> _trigger;
+    private readonly TurnTelemetry _telemetry = new(SweepTask.OperationName);
     private readonly SqliteMemoryStore _store;
     private readonly FakeTimeProvider _time;
 
@@ -50,10 +53,12 @@ public sealed class SweepCodeCorpusNonInterferenceTests : IDisposable
         _time = new FakeTimeProvider(FixedNow);
         _store = TestData.CreateMemoryStore(factory,
             new FakeLogger<SqliteMemoryStore>(), new SqliteMemorySourceStore(factory), new SingleChunkChunker(), _time, TestData.CreateEmbeddingService(), null, null, null, null, null, null, null);
-        var sweep = new SweepTask(_store, new SweepService(_store, _time), TestTelemetry.None,
+        var sweep = new SweepTask(_store, new SweepService(_store, _time), TestData.NewRequestPump<SweepRequest>(), _time,
+            NoOpMeasurementRecorder.Instance, _telemetry,
             new FakeLogger<SweepTask>());
-        _scheduler = new BackgroundScheduler([sweep], _time, new NoMeasurements(), TestTelemetry.None,
-            new FakeLogger<BackgroundScheduler>());
+        _trigger = (CadenceTrigger<SweepRequest>)sweep.CreateTrigger();
+        _executor = new Executor(new ExecutorLanes([], [sweep.CreateTopic()]), [_trigger], TestTelemetry.None,
+            NullLogger<Executor>.Instance);
     }
 
     public void Dispose()
@@ -168,13 +173,13 @@ public sealed class SweepCodeCorpusNonInterferenceTests : IDisposable
     private async Task RunOneTickAsync()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        await _scheduler.StartAsync(cancellationToken);
-        (await _scheduler.Waits.WaitAsync(1, Deadline, cancellationToken)).ShouldBeTrue();
+        await _executor.StartAsync(cancellationToken);
+        (await _trigger.Waits.WaitAsync(1, Deadline, cancellationToken)).ShouldBeTrue();
 
         _time.Advance(TimeSpan.FromHours(IntervalHours));
 
-        (await _scheduler.Waits.WaitAsync(2, Deadline, cancellationToken)).ShouldBeTrue();
-        await _scheduler.StopAsync(cancellationToken);
+        (await _telemetry.Turns.WaitAsync(1, Deadline, cancellationToken)).ShouldBeTrue();
+        await _executor.StopAsync(cancellationToken);
     }
 
     private async Task<IReadOnlyList<string>> RemainingHashesAsync()
@@ -182,10 +187,5 @@ public sealed class SweepCodeCorpusNonInterferenceTests : IDisposable
         var entries = await _store.ListContextAsync(ProjectId, ContextNaming.ProjectContext(ProjectId),
             TestContext.Current.CancellationToken);
         return [.. entries.Select(e => e.Hash)];
-    }
-
-    private sealed class NoMeasurements : IMeasurementRecorder
-    {
-        public void Record(Measurement measurement) { }
     }
 }

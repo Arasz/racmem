@@ -3,7 +3,7 @@ using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Extraction;
-using AiRaccoon.Infrastructure.Scheduling;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Observability;
 using AiRaccoon.Tests.TestHelpers;
 using AiRaccoon.Tests.Unit.Observability;
@@ -146,13 +146,14 @@ public sealed class IdleWatchdogTests
             TimeSpan.FromMinutes(4), time, NullLogger<IdleWatchdog>.Instance);
         var extraction = new ExtractionTask(store,
             new SharedExtractionRunner(store, new SharedExtractionService(), new FakePromotionQueue(), time),
-            new FakePromotionQueue(), TestTelemetry.None, NullLogger<ExtractionTask>.Instance);
-        using var scheduler = new BackgroundScheduler([extraction], time, new NoMeasurements(), TestTelemetry.None,
-            NullLogger<BackgroundScheduler>.Instance);
+            new FakePromotionQueue(), TestData.NewRequestPump<ExtractionRequest>(), time, NoOpMeasurementRecorder.Instance,
+            TestTelemetry.None, NullLogger<ExtractionTask>.Instance);
+        using var executor = new Executor(new ExecutorLanes([], [extraction.CreateTopic()]),
+            [extraction.CreateTrigger()], TestTelemetry.None, NullLogger<Executor>.Instance);
 
         using var cts = new CancellationTokenSource();
         var watchdogRun = watchdog.StartAsync(cts.Token);
-        var extractionRun = scheduler.StartAsync(cts.Token);
+        var extractionRun = executor.StartAsync(cts.Token);
         // BOTH services register a timer against this clock, and an advance before either exists is
         // lost, not merely late — the same race, twice (docs/adr/0062).
         await WaitUntilAsync(() => time.TimersCreated >= 2,
@@ -392,10 +393,5 @@ public sealed class IdleWatchdogTests
         public override Task<SharedIndex> GetSharedIndexAsync(CancellationToken cancellationToken = default) => Task.FromResult(new SharedIndex([], []));
 
         public override Task<string?> GetSettingAsync(string key, CancellationToken cancellationToken = default) => Task.FromResult(Settings.GetValueOrDefault(key));
-    }
-
-    private sealed class NoMeasurements : IMeasurementRecorder
-    {
-        public void Record(Measurement measurement) { }
     }
 }

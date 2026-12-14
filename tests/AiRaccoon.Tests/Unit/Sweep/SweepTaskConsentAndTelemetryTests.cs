@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging.Testing;
+using NSubstitute;
 using AiRaccoon.Core.Access;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Observability;
@@ -23,11 +25,32 @@ public sealed class SweepTaskConsentAndTelemetryTests
 {
     private static readonly DateTimeOffset FixedNow = new(2026, 1, 15, 12, 0, 0, TimeSpan.Zero);
 
+    [Fact]
+    public async Task ASweepTurnThatFails_IsLoggedOnce_AndNotRetried()
+    {
+        var store = Substitute.For<IMemoryStore>();
+        store.GetSettingAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<string?>(new InvalidOperationException("store down")));
+        var pump = TestData.NewRequestPump<SweepRequest>();
+        var logger = new FakeLogger<SweepTask>();
+        var time = new FakeTimeProvider();
+        var topic = new SweepTask(store, new SweepService(store, time), pump, time, NoOpMeasurementRecorder.Instance,
+            TestTelemetry.None, logger).CreateTopic();
+        pump.TryEnqueue(new SweepRequest());
+
+        await topic.RunOneAsync(TestContext.Current.CancellationToken);
+        var ranAgain = await topic.RunOneAsync(TestContext.Current.CancellationToken);
+
+        ranAgain.ShouldBeFalse("a failed sweep waits for the next tick");
+        logger.Collector.GetSnapshot().Where(r => r.Id.Id == 535).ShouldHaveSingleItem();
+    }
+
     private static (FakeSweepStore Store, SweepTask Service) NewStack(IOperationTelemetry? telemetry = null)
     {
         var store = new FakeSweepStore();
         var time = new FakeTimeProvider(FixedNow);
-        var service = new SweepTask(store, new SweepService(store, time),
+        var service = new SweepTask(store, new SweepService(store, time), TestData.NewRequestPump<SweepRequest>(), time,
+            NoOpMeasurementRecorder.Instance,
             telemetry ?? TestTelemetry.None, NullLogger<SweepTask>.Instance);
         return (store, service);
     }

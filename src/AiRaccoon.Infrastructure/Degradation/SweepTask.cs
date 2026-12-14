@@ -1,9 +1,11 @@
 using AiRaccoon.Core.Access;
 using AiRaccoon.Core.Degradation;
+using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
+using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Observability;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Maintenance;
-using AiRaccoon.Infrastructure.Scheduling;
 using Microsoft.Extensions.Logging;
 
 namespace AiRaccoon.Infrastructure.Degradation;
@@ -15,29 +17,35 @@ namespace AiRaccoon.Infrastructure.Degradation;
 public sealed partial class SweepTask(
     IMemoryStore store,
     ISweepService sweeper,
+    IEventPump<SweepRequest> pump,
+    TimeProvider timeProvider,
+    IMeasurementRecorder recorder,
     IOperationTelemetry telemetry,
     ILogger<SweepTask> logger)
-    : IBackgroundTask
+    : ILaneTurn
 {
     /// <summary>Never a setting: a dry-run knob would turn the reaper into a no-op. The kill switch is sweep.enabled.</summary>
     private const bool DryRun = false;
 
     internal const string OperationName = "sweep.reaper";
 
-    public string Name => "sweep";
+    public ILaneTopic CreateTopic() => new LaneTopic<SweepRequest>("sweep", pump,
+        (_, cancellationToken) => RunAsync(cancellationToken), TimeSpan.FromMinutes(1), timeProvider, recorder, logger);
 
-    public int Order => 3;
+    public ICadenceTrigger CreateTrigger() => new CadenceTrigger<SweepRequest>(pump, new SweepRequest(),
+        cancellationToken => new ValueTask<TimeSpan>(ReadIntervalSafeAsync(cancellationToken)), timeProvider, logger);
 
-    public TimeSpan ExpectedDuration => TimeSpan.FromMinutes(1);
-
-    public ValueTask<TimeSpan> ReadIntervalAsync(CancellationToken cancellationToken) =>
-        new(ReadIntervalSafeAsync(cancellationToken));
-
-    /// <summary>Sweeps every project; nothing is left waiting afterwards.</summary>
-    public async Task<long> RunAsync(CancellationToken cancellationToken)
+    /// <summary>Runs one turn; a failed one is logged and waits for the next tick.</summary>
+    public async Task RunAsync(CancellationToken cancellationToken)
     {
-        await RunOnceAsync(cancellationToken);
-        return 0;
+        try
+        {
+            await RunOnceAsync(cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            Log.RunFailed(logger, ex);
+        }
     }
 
     /// <summary>One sweep pass: kill-switch check, then a per-project sweep. Test seam.</summary>
@@ -181,6 +189,9 @@ public sealed partial class SweepTask(
         [LoggerMessage(EventId = 534, Level = LogLevel.Information,
             Message = "Sweep pass complete: {Projects} projects, {Deleted} entries deleted")]
         public static partial void RunCompleted(ILogger logger, int projects, int deleted);
+
+        [LoggerMessage(EventId = 535, Level = LogLevel.Error, Message = "Sweep run failed")]
+        public static partial void RunFailed(ILogger logger, Exception exception);
 
         [LoggerMessage(EventId = 536, Level = LogLevel.Warning,
             Message = "Sweep interval read failed; falling back to the default")]
