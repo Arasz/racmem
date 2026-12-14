@@ -262,3 +262,6 @@ The shutdown flush keeps its 5 second bound. It runs after every hosted service 
 entries are written. A lock makes the turn and the shutdown flush take turns at the store.
 
 The buffer default rises from 2,048 to 16,384 entries, so a burst survives while lane 2 is busy.
+
+The metrics flush moved the same way (ADR-0174): 5,000 rows per turn, no cancel at 8 seconds, and a shutdown
+flush that runs after the log one. Rows it cannot take are counted as abandoned.

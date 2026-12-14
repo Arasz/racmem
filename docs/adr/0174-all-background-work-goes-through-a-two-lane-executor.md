@@ -94,6 +94,11 @@ finish shutdown.
 **The rule is a test.** An architecture test fails when `src` starts a background loop, timer or task outside
 the approved executor, trigger and exception list.
 
+**Amendment 2026-12-14: flushes.** One lifecycle service runs the last flushes after every hosted service
+stopped: logs first, then metrics, because the log flush still records its loss count. This replaces the
+registration order that did the same before. A metrics turn takes at most 5,000 rows. The two flush topics record
+no lag figure: the row would sit in the buffer, so an idle server would write on every tick.
+
 **Amendment 2026-12-14: repairs use the same handoff.** A model migration on lane 1 rechunks entry rows. A
 repair job that rewrites those rows can restore old content if both run at once. Each such job
 (`RewritesEntries`) therefore closes lane 1 for its whole run. Background embedding stops until the job ends.

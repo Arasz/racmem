@@ -433,7 +433,7 @@ public class ToolExecutionActivityTests
         }
 
         var span = startedActivities.ShouldHaveSingleItem();
-        var measurement = buffer.DrainAll().ShouldHaveSingleItem();
+        var measurement = buffer.DrainUpTo(int.MaxValue).ShouldHaveSingleItem();
         measurement.TraceId.ShouldBe(span.TraceId.ToHexString());
         measurement.TraceId.ShouldNotBeNull().ShouldMatch("^[0-9a-f]{32}$");
     }
@@ -463,7 +463,7 @@ public class ToolExecutionActivityTests
             Should.NotThrow(() => recorder.Record(new Measurement("probe", MeasurementKind.Counter, 1, "count",
                 DateTimeOffset.UnixEpoch)));
 
-            buffer.DrainAll().ShouldHaveSingleItem().TraceId.ShouldBeNull();
+            buffer.DrainUpTo(int.MaxValue).ShouldHaveSingleItem().TraceId.ShouldBeNull();
         }
         finally
         {

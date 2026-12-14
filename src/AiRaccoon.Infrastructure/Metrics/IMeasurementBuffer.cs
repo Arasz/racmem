@@ -23,7 +23,7 @@ public interface IMeasurementBuffer
     bool TryEnqueue(Measurement measurement);
 
     /// <summary>Removes and returns everything currently queued.</summary>
-    IReadOnlyList<Measurement> DrainAll();
+    IReadOnlyList<Measurement> DrainUpTo(int budget);
 
     /// <summary>Changes the cap applied to future enqueues; already-queued items are unaffected.</summary>
     void ApplyCapacity(int capacity);

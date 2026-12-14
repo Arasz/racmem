@@ -1,3 +1,5 @@
+using AiRaccoon.Infrastructure.Execution;
+using AiRaccoon.Core.EventPump;
 using System.Diagnostics;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Metrics;
@@ -5,7 +7,6 @@ using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Maintenance;
 using AiRaccoon.Infrastructure.Sqlite;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace AiRaccoon.Infrastructure.Metrics;
@@ -26,9 +27,10 @@ public sealed partial class MetricsFlusher(
     ISettingsStore settings,
     TimeProvider timeProvider,
     IOperationTelemetry telemetry,
+    IEventPump<MetricsFlushRequest> pump,
     ILogger<MetricsFlusher> logger,
     IRuntimeSampler? sampler = null)
-    : BackgroundService
+    : ILaneTurn
 {
     /// <summary>Span name and `operation` tag of one flush pass.</summary>
     internal const string OperationName = "metrics.flush";
@@ -49,6 +51,11 @@ public sealed partial class MetricsFlusher(
     private static readonly TimeSpan SaveRetryDelay = TimeSpan.FromMilliseconds(50);
 
     /// <summary>Rows drained but not written, cumulative; reported on the next pass whose save succeeded.</summary>
+    /// <summary>Most rows one turn takes; ten store chunks.</summary>
+    internal const int PassRowCap = 5_000;
+
+    // One writer at a time: the lane's turn and the shutdown flush.
+    private readonly SemaphoreSlim _sink = new(1);
     private long _abandonedCount;
 
     /// <summary>Rows drained but never written, cumulative — the figure <c>metrics.abandoned</c> carries. Test seam.</summary>
@@ -56,24 +63,6 @@ public sealed partial class MetricsFlusher(
 
     /// <summary>Completed after each flush pass (batch write + self-metrics write); test seam.</summary>
     internal TickSignal Flushes { get; } = new();
-
-    /// <summary>Completed once the periodic timer is armed; test seam.</summary>
-    internal TickSignal TimerArmed { get; } = new();
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        await ApplyBufferCapacitySafeAsync(stoppingToken);
-
-        using var timer = new PeriodicTimer(await ReadFlushIntervalSafeAsync(stoppingToken),
-            timeProvider);
-        TimerArmed.Increment();
-        while (await timer.WaitForNextTickAsync(stoppingToken))
-        {
-            SampleSafe();
-            await FlushOnceAsync(stoppingToken);
-            timer.Period = await ReadFlushIntervalSafeAsync(stoppingToken);
-        }
-    }
 
     /// <summary>
     ///     A commit makes every other pooled connection rerun the schema pass on its next open, so
@@ -106,19 +95,39 @@ public sealed partial class MetricsFlusher(
         }
     }
 
+    public ILaneTopic CreateTopic() => new LaneTopic<MetricsFlushRequest>(OperationName, pump,
+        async (request, cancellationToken) =>
+        {
+            SampleSafe();
+            if (await FlushOnceAsync(cancellationToken))
+            {
+                pump.TryEnqueue(request);
+            }
+        // No lag row: it would be in the buffer for the next turn, so an idle server would never stop writing.
+        }, PassDeadline, timeProvider, recorder: null, logger);
+
+    public ICadenceTrigger CreateTrigger() => new CadenceTrigger<MetricsFlushRequest>(pump, new MetricsFlushRequest(),
+        cancellationToken => new ValueTask<TimeSpan>(ReadFlushIntervalSafeAsync(cancellationToken)), timeProvider,
+        logger);
+
     /// <summary>
-    ///     Drains and flushes whatever is still buffered before the host stops — without this, a
-    ///     session that only ever enqueues (never lives to the next periodic tick) writes zero rows.
-    ///     Bounded by <see cref="ShutdownFlushTimeout" />, on <paramref name="cancellationToken" /> and
-    ///     the timer's own <see cref="TimeProvider" />, so a slow or hanging store cannot hang shutdown.
+    ///     Writes whatever is still buffered as the host stops — without this, a session that never lives to
+    ///     the next tick writes zero rows. Bounded by <see cref="ShutdownFlushTimeout" /> and
+    ///     <paramref name="cancellationToken" />; what is left is counted as abandoned.
     /// </summary>
-    public override async Task StopAsync(CancellationToken cancellationToken)
+    internal async Task FlushAtShutdownAsync(CancellationToken cancellationToken)
     {
         using var timeoutCts = new CancellationTokenSource(ShutdownFlushTimeout, timeProvider);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
         try
         {
-            await FlushOnceAsync(linkedCts.Token);
+            // A pass is capped, so repeat while the buffer still shrinks.
+            long queued;
+            do
+            {
+                queued = buffer.QueuedCount;
+                await FlushOnceAsync(linkedCts.Token);
+            } while (buffer.QueuedCount > 0 && buffer.QueuedCount < queued && !linkedCts.IsCancellationRequested);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -133,16 +142,29 @@ public sealed partial class MetricsFlusher(
             Log.ShutdownFlushFailed(logger, ex);
         }
 
-        await base.StopAsync(cancellationToken);
+        Interlocked.Add(ref _abandonedCount, buffer.QueuedCount);
     }
 
     /// <summary>One flush pass: drain the buffer, batch-write it, then record self-metrics directly. Test seam.</summary>
-    internal async Task FlushOnceAsync(CancellationToken cancellationToken)
+    internal async Task<bool> FlushOnceAsync(CancellationToken cancellationToken)
+    {
+        await _sink.WaitAsync(cancellationToken);
+        try
+        {
+            return await FlushBatchAsync(cancellationToken);
+        }
+        finally
+        {
+            _sink.Release();
+        }
+    }
+
+    private async Task<bool> FlushBatchAsync(CancellationToken cancellationToken)
     {
         using var pass = telemetry.Begin(OperationName);
         var start = timeProvider.GetTimestamp();
         var fillAtDrain = buffer.QueuedCount;
-        var batch = buffer.DrainAll();
+        var batch = buffer.DrainUpTo(PassRowCap);
 
         // Runtime samples arrive on every tick, so they alone are not work worth a span.
         var hasWork = batch.Any(m => !RuntimeMetricsSampler.IsSample(m.Name));
@@ -150,15 +172,12 @@ public sealed partial class MetricsFlusher(
         {
             // A flush that persisted buffered measurements is always worth reading, unlike an
             // idle one (WP13 span-volume fix, SweepHostedService's precedent): NoteWork only
-            // fires here, never unconditionally. At this service's cadence (default 30s) —
-            // far more frequent than BankMaintenanceHostedService's hourly-or-slower pass —
+            // fires here, never unconditionally. At this cadence (default 30s) —
             // spanning every idle tick would flood span storage for no reason.
             pass.NoteWork();
         }
 
-        using var deadline = new CancellationTokenSource(PassDeadline, timeProvider);
-        using var passToken = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        var (batchFailure, consumed) = await TrySaveBatchAsync(batch, passToken.Token, cancellationToken);
+        var (batchFailure, consumed) = await TrySaveBatchAsync(batch, cancellationToken);
 
         // Rows drained but not written leave the buffer without moving DroppedCount, so they are
         // counted here, and the value reported is read after the add: the pass that lost the rows is
@@ -199,6 +218,8 @@ public sealed partial class MetricsFlusher(
         {
             pass.Succeeded();
         }
+
+        return batchFailure is null && batch.Count == PassRowCap;
     }
 
     /// <summary>
@@ -208,7 +229,7 @@ public sealed partial class MetricsFlusher(
     /// </summary>
     /// <returns>The failure (null on success) and how much of the batch the store is finished with.</returns>
     private async Task<(Exception? Failure, int Consumed)> TrySaveBatchAsync(
-        IReadOnlyList<Measurement> batch, CancellationToken passToken, CancellationToken hostToken)
+        IReadOnlyList<Measurement> batch, CancellationToken cancellationToken)
     {
         if (batch.Count == 0)
         {
@@ -222,16 +243,11 @@ public sealed partial class MetricsFlusher(
             MetricsSaveResult result;
             try
             {
-                result = await store.SaveBatchAsync(remainder, passToken);
+                result = await store.SaveBatchAsync(remainder, cancellationToken);
             }
-            catch (OperationCanceledException) when (hostToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
-            }
-            catch (OperationCanceledException ex)
-            {
-                // The pass deadline fired: the unwritten rows are abandoned, not retried forever.
-                return (ex, consumed);
             }
             catch (Exception ex)
             {
@@ -240,7 +256,7 @@ public sealed partial class MetricsFlusher(
             }
 
             var failure = result.Failure;
-            if (failure is OperationCanceledException && hostToken.IsCancellationRequested)
+            if (failure is OperationCanceledException && cancellationToken.IsCancellationRequested)
             {
                 throw failure;
             }
@@ -255,14 +271,9 @@ public sealed partial class MetricsFlusher(
             {
                 // SQLITE_BUSY / SQLITE_LOCKED: the same write-lock convoy WP12 shortens elsewhere.
                 // Retried silently — only the final failure (below) is worth a log line.
-                if (passToken.IsCancellationRequested)
-                {
-                    return (failure, consumed);
-                }
-
                 try
                 {
-                    await Task.Delay(SaveRetryDelay, timeProvider, hostToken);
+                    await Task.Delay(SaveRetryDelay, timeProvider, cancellationToken);
                 }
                 catch (OperationCanceledException ex)
                 {
@@ -331,7 +342,7 @@ public sealed partial class MetricsFlusher(
         }
     }
 
-    private async Task ApplyBufferCapacitySafeAsync(CancellationToken cancellationToken)
+    internal async Task ApplyBufferCapacitySafeAsync(CancellationToken cancellationToken)
     {
         try
         {

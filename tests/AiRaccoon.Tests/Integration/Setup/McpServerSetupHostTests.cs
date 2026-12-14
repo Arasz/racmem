@@ -208,14 +208,16 @@ public class McpServerSetupHostTests : IAsyncLifetime
     }
 
     [RetryFact]
-    public void HttpHost_RunsTheLogFlushOnTheOtherLane()
+    public void HttpHost_RunsBothFlushesOnTheOtherLane()
     {
         using var lease = LoopbackPort.Reserve();
         var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
 
         host.Services.GetRequiredService<ExecutorLanes>().Other
             .ShouldContain(topic => topic.RequestType == typeof(LogFlushRequest));
-        host.Services.GetServices<IHostedService>().ShouldContain(service => service is LogFlusher);
+        host.Services.GetRequiredService<ExecutorLanes>().Other
+            .ShouldContain(topic => topic.RequestType == typeof(MetricsFlushRequest));
+        host.Services.GetServices<IHostedService>().ShouldContain(service => service is FlushLifecycleService);
     }
 
     [RetryFact]

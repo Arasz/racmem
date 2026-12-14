@@ -1,3 +1,6 @@
+using AiRaccoon.Infrastructure.Metrics;
+using AiRaccoon.Infrastructure.Execution;
+using AiRaccoon.Core.Metrics;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using AiRaccoon.Core.EventPump;
@@ -242,7 +245,7 @@ public sealed class LogFlusherTests
         var pass = flusher.FlushOnceAsync(cancelPass.Token);
         buffer.TryEnqueue(AnEntry("logged during shutdown"));
 
-        var final = flusher.StoppedAsync(ct);
+        var final = flusher.FlushAtShutdownAsync(ct);
 
         final.IsCompleted.ShouldBeFalse();
         store.BatchSaveCalls.ShouldBe(1, "two writers must not share the sink");
@@ -268,7 +271,7 @@ public sealed class LogFlusherTests
         var pass = flusher.FlushOnceAsync(cancelPass.Token);
         buffer.TryEnqueue(AnEntry("never written"));
 
-        var final = flusher.StoppedAsync(ct);
+        var final = flusher.FlushAtShutdownAsync(ct);
         time.Advance(LogFlusher.ShutdownFlushTimeout + TimeSpan.FromSeconds(1));
         await final.WaitAsync(CompletionAllowance, ct);
 
@@ -279,14 +282,14 @@ public sealed class LogFlusherTests
     }
 
     [RetryFact]
-    public async Task StartingAsync_AppliesTheConfiguredBufferCapacity()
+    public async Task ApplyBufferCapacity_UsesTheConfiguredSetting()
     {
         var settings = new InMemorySettings();
         settings.Values[LogConfigKeys.BufferCapacityGlobal] = "2";
         var buffer = new LogBuffer(LogConfigKeys.DefaultBufferCapacity);
         var flusher = CreateFlusher(buffer, new ScriptedLogStore(), settings: settings);
 
-        await flusher.StartingAsync(TestContext.Current.CancellationToken);
+        await flusher.ApplyBufferCapacitySafeAsync(TestContext.Current.CancellationToken);
 
         buffer.Capacity.ShouldBe(2);
     }
@@ -300,13 +303,53 @@ public sealed class LogFlusherTests
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         // Registered first, so it stops after the flusher does.
         builder.Services.AddSingleton<IHostedService>(new LogsWhenStopped(buffer));
-        builder.Services.AddSingleton<IHostedService>(CreateFlusher(buffer, store));
+        builder.Services.AddSingleton<IHostedService>(new FlushLifecycleService(CreateFlusher(buffer, store),
+            new MetricsFlusher(new MeasurementBuffer(10), new NoMetricsStore(), new InMemorySettings(),
+                TimeProvider.System, TestTelemetry.None, new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
+                NullLogger<MetricsFlusher>.Instance), TestTelemetry.None));
         using var host = builder.Build();
         await host.StartAsync(ct);
 
         await host.StopAsync(ct);
 
         store.Saved.ShouldContain(e => e.Message == "stopping");
+    }
+
+    private sealed class RememberingMetricsStore : IMetricsStore
+    {
+        public List<Measurement> Saved { get; } = [];
+
+        public Task<MetricsSaveResult> SaveBatchAsync(IReadOnlyList<Measurement> measurements,
+            CancellationToken cancellationToken = default)
+        {
+            Saved.AddRange(measurements);
+            return Task.FromResult(new MetricsSaveResult(measurements.Count, measurements.Count, null));
+        }
+    }
+
+    [RetryFact]
+    public async Task TheShutdownLogLoss_IsWrittenByTheShutdownMetricsFlush()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var measurements = new MeasurementBuffer(10);
+        var store = new RememberingMetricsStore();
+        var lifecycle = new FlushLifecycleService(
+            CreateFlusher(BufferWith(3), new ScriptedLogStore { UnavailableTimes = int.MaxValue },
+                recorder: new MetricsRecorder(measurements, NullLogger<MetricsRecorder>.Instance)),
+            new MetricsFlusher(measurements, store, new InMemorySettings(), TimeProvider.System, TestTelemetry.None,
+                new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)), NullLogger<MetricsFlusher>.Instance),
+            TestTelemetry.None);
+
+        await lifecycle.StoppedAsync(ct);
+
+        store.Saved.ShouldContain(m => m.Name == LogConfigKeys.DroppedMetricName && m.Value == 3);
+    }
+
+    private sealed class NoMetricsStore : IMetricsStore
+    {
+        public Task<MetricsSaveResult> SaveBatchAsync(IReadOnlyList<Measurement> measurements,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new MetricsSaveResult(measurements.Count, measurements.Count, null));
     }
 
     private sealed class LogsWhenStopped(ILogBuffer buffer) : IHostedService
@@ -330,7 +373,7 @@ public sealed class LogFlusherTests
         var time = new FakeTimeProvider(FixedNow);
         var flusher = CreateFlusher(buffer, store, time: time, recorder: recorder, standardError: stderr);
 
-        var stop = flusher.StoppedAsync(CancellationToken.None);
+        var stop = flusher.FlushAtShutdownAsync(CancellationToken.None);
         time.Advance(LogFlusher.ShutdownFlushTimeout + TimeSpan.FromSeconds(1));
         await stop.WaitAsync(TestContext.Current.CancellationToken);
 
@@ -402,7 +445,7 @@ public sealed class LogFlusherTests
         var stderr = new StringWriter();
         var flusher = CreateFlusher(buffer, store, recorder: recorder, standardError: stderr);
 
-        await flusher.StoppedAsync(TestContext.Current.CancellationToken);
+        await flusher.FlushAtShutdownAsync(TestContext.Current.CancellationToken);
 
         store.BatchSaveCalls.ShouldBe(0, "an unavailable store is never drained into");
         buffer.QueuedCount.ShouldBe(4, "the final pass left the entries in the pump");
@@ -528,7 +571,7 @@ public sealed class LogFlusherTests
         var store = new ScriptedLogStore();
         var flusher = CreateFlusher(BufferWith(LogConfigKeys.PassRowCap + 48), store);
 
-        await flusher.StoppedAsync(TestContext.Current.CancellationToken);
+        await flusher.FlushAtShutdownAsync(TestContext.Current.CancellationToken);
 
         store.Saved.Count.ShouldBe(LogConfigKeys.PassRowCap + 48);
     }
@@ -546,7 +589,7 @@ public sealed class LogFlusherTests
             buffer.TryEnqueue(AnEntry());
             buffer.TryEnqueue(AnEntry());
             // The shutdown flush giving up on a held sink is the one report that overlaps a pass.
-            flusher.StoppedAsync(new CancellationToken(true)).GetAwaiter().GetResult();
+            flusher.FlushAtShutdownAsync(new CancellationToken(true)).GetAwaiter().GetResult();
         };
         buffer.TryEnqueue(AnEntry());
         buffer.TryEnqueue(AnEntry());

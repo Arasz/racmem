@@ -4,7 +4,6 @@ using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Maintenance;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace AiRaccoon.Infrastructure.Logging;
@@ -23,7 +22,7 @@ public sealed partial class LogFlusher(
     IMeasurementRecorder recorder,
     IEventPump<LogFlushRequest> pump,
     ILogger<LogFlusher> logger)
-    : IHostedLifecycleService, ILaneTurn
+    : ILaneTurn
 {
     /// <summary>Span name and `operation` tag of one flush pass.</summary>
     internal const string OperationName = "logs.flush";
@@ -59,23 +58,12 @@ public sealed partial class LogFlusher(
         cancellationToken => new ValueTask<TimeSpan>(ReadFlushIntervalSafeAsync(cancellationToken)), timeProvider,
         logger);
 
-    // Before any StartAsync, so the configured capacity is in force before the first turn.
-    public Task StartingAsync(CancellationToken cancellationToken) => ApplyBufferCapacitySafeAsync(cancellationToken);
-
-    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-
-    public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-
-    public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-
     /// <summary>
-    ///     Runs after every service has stopped, so their last log entries are written too. Bounded by
+    ///     Writes what is still queued as the host stops. Bounded by
     ///     <see cref="ShutdownFlushTimeout" /> on the timer's own <see cref="TimeProvider" />, and what
     ///     the pass drained but could not write is counted, never silently lost.
     /// </summary>
-    public async Task StoppedAsync(CancellationToken cancellationToken)
+    internal async Task FlushAtShutdownAsync(CancellationToken cancellationToken)
     {
         using var timeoutCts = new CancellationTokenSource(ShutdownFlushTimeout, timeProvider);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
@@ -336,7 +324,7 @@ public sealed partial class LogFlusher(
             ? level
             : FallbackMinimumLevel;
 
-    private async Task ApplyBufferCapacitySafeAsync(CancellationToken cancellationToken)
+    internal async Task ApplyBufferCapacitySafeAsync(CancellationToken cancellationToken)
     {
         try
         {

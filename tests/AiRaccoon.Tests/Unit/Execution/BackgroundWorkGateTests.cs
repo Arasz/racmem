@@ -25,8 +25,9 @@ public sealed partial class BackgroundWorkGateTests
         "AiRaccoon.Infrastructure/Execution/CadenceTrigger.cs: new PeriodicTimer( x1",
         "AiRaccoon.Infrastructure/Execution/Executor.cs: : BackgroundService x1",
         "AiRaccoon/Setup/AppRegistrations.cs: AddHostedService<Executor> x1",
-        // Stays: applies the log buffer size at start and writes the last entries after every service stopped.
-        "AiRaccoon.Infrastructure/Logging/LogFlusher.cs: IHostedLifecycleService x1",
+        "AiRaccoon/Setup/AppRegistrations.cs: AddHostedService<FlushLifecycleService> x1",
+        // Stays: sizes the two buffers at start and writes what is left after every service stopped.
+        "AiRaccoon.Infrastructure/Execution/FlushLifecycleService.cs: IHostedLifecycleService x1",
         // Stays: watchdogs and polls in the hosting processes.
         "AiRaccoon/Hosting/Common/OwnerOnlySecretFile.cs: new PeriodicTimer( x1",
         "AiRaccoon/Hosting/Node/ServerRestart.cs: new PeriodicTimer( x1",
@@ -37,13 +38,10 @@ public sealed partial class BackgroundWorkGateTests
         "AiRaccoon/Hosting/Watchdog/InstallWatchdog.cs: new PeriodicTimer( x1",
         // To move onto the executor.
         "AiRaccoon.Infrastructure/Maintenance/BankMaintenanceHostedService.cs: IHostedService x1",
-        "AiRaccoon.Infrastructure/Metrics/MetricsFlusher.cs: : BackgroundService x1",
-        "AiRaccoon.Infrastructure/Metrics/MetricsFlusher.cs: new PeriodicTimer( x1",
         "AiRaccoon.Infrastructure/Watch/WatchHostedService.cs: : BackgroundService x1",
         "AiRaccoon.Infrastructure/Watch/WatchScanGuard.cs: Task.Run( x1",
         "AiRaccoon.Infrastructure/Watch/WatchScheduler.cs: Task.Run( x1",
         "AiRaccoon/Setup/AppRegistrations.cs: AddHostedService<BankMaintenanceHostedService> x1",
-        "AiRaccoon/Setup/AppRegistrations.cs: AddHostedService<MetricsFlusher> x1",
         "AiRaccoon/Setup/AppRegistrations.cs: AddHostedService<ProjectIdAliasCacheHostedService> x1",
         "AiRaccoon/Setup/AppRegistrations.cs: AddHostedService<WatchHostedService> x1"
     ];

@@ -1,3 +1,4 @@
+using AiRaccoon.Core.EventPump;
 using System.Text.Json;
 using AiRaccoon.Access;
 using AiRaccoon.Core.Memory;
@@ -185,7 +186,8 @@ public sealed class SearchSignalPreservationStageOneTests : IAsyncLifetime
 
         var flusher = new MetricsFlusher(buffer,
             new SqliteMetricsStore(bank.Factory, NullLogger<SqliteMetricsStore>.Instance),
-            new InMemorySettings(), bank.Clock, TestTelemetry.None, NullLogger<MetricsFlusher>.Instance);
+            new InMemorySettings(), bank.Clock, TestTelemetry.None, new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
+            NullLogger<MetricsFlusher>.Instance);
         await flusher.FlushOnceAsync(ct);
 
         await using var connection = await bank.Factory.OpenBankAsync(ct);
