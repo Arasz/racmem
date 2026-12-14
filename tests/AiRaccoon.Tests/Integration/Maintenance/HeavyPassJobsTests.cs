@@ -58,15 +58,23 @@ public sealed class HeavyPassJobsTests : IDisposable
     }
 
     [RetryFact]
-    public async Task EachJob_WithUnreadableSettings_KeepsTheDefaultCadence()
+    public async Task EachJob_WithUnreadableSettings_ReportsAFailedCheck_AndKeepsItsCadence()
     {
-        foreach (var job in Jobs())
-        {
-            job.Interval.ShouldBe(
-                TimeSpan.FromMinutes(BankMaintenanceConfigKeys.DefaultCheckpointIntervalMinutes), job.Name);
-        }
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await _factory.OpenBankAsync(ct);
+        await connection.ExecuteAsync("DROP TABLE settings;");
+        await connection.ExecuteAsync(
+            "CREATE VIEW settings AS SELECT 'x' AS key, 'y' AS value FROM missing_table;");
+        var jobs = Jobs();
+        var runner = new MaintenanceJobRunner(_time, new NoOpMeasurementRecorder(),
+            NullLogger<MaintenanceJobRunner>.Instance);
 
-        await Task.CompletedTask;
+        var due = await runner.FindDueAsync(connection, jobs, ct);
+
+        due.CheckFailures.Count.ShouldBe(jobs.Length);
+        due.Jobs.ShouldBeEmpty();
+        jobs.ShouldAllBe(job =>
+            job.Interval == TimeSpan.FromMinutes(BankMaintenanceConfigKeys.DefaultCheckpointIntervalMinutes));
     }
 
     [RetryFact]
