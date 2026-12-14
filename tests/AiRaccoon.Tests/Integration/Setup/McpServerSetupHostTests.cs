@@ -1,3 +1,4 @@
+using AiRaccoon.Core.Memory;
 using System.Reflection;
 using AiRaccoon.Hosting.Common;
 using AiRaccoon.Hosting.Watchdog;
@@ -185,6 +186,25 @@ public class McpServerSetupHostTests : IAsyncLifetime
             typeof(ChunkBackfillJob), typeof(NoteChunkOrderRepairJob), typeof(ChunkBoundaryRepairJob),
             typeof(ChunkIndexRepairJob), typeof(ReingestRepairJob), typeof(ProjectIdsRepairJob)
         ], ignoreOrder: true);
+    }
+
+    [RetryFact]
+    public async Task HttpHost_AppliesTheConfiguredLogBufferCapacity_AtStart()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var lease = LoopbackPort.Reserve();
+        using (var seed = (WebApplication)McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port)))
+        {
+            await seed.Services.GetRequiredService<ISettingsStore>()
+                .SetSettingAsync(LogConfigKeys.BufferCapacityGlobal, "4096", ct);
+        }
+
+        using var host = (WebApplication)McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
+        lease.Dispose();
+        await host.StartAsync(ct);
+
+        host.Services.GetRequiredService<ILogBuffer>().Capacity.ShouldBe(4096);
+        await host.StopAsync(ct);
     }
 
     [RetryFact]

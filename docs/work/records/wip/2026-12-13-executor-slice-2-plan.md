@@ -180,6 +180,8 @@ EventIds: 513 and 514 retire; 515 stays.
 
 ### Step 9. Log flush on lane 2, 16,384 default, final log flush in the executor
 
+Changed 2026-12-14 (owner): the final log flush runs in `LogFlusher.StoppedAsync`, not in `Executor.StopAsync`.
+
 `LogFlushRequest` turn: at most `PassRowCap` (2,000) rows; if rows remain after the save, queue
 `LogFlushRequest` again. Owner ruling (spec.json): the budget is work units; a time overrun is reported and
 the turn is not cancelled. So `PassDeadline` no longer cancels a regular turn (today a cancelled pass counts
