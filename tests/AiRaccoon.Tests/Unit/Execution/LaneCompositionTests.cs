@@ -1,3 +1,4 @@
+using AiRaccoon.Infrastructure.Logging;
 using AiRaccoon.Infrastructure.Extraction;
 using AiRaccoon.Infrastructure.Degradation;
 using AiRaccoon.Core.Metrics;
@@ -37,7 +38,7 @@ public sealed class LaneCompositionTests : IDisposable
             .ShouldBe([typeof(EmbedDrainRequest), typeof(ModelMigrationRequest)]);
         lanes.Other.Select(t => t.RequestType).ShouldBe([
             typeof(MaintenanceCheckRequest), typeof(MaintenanceJobRequest), typeof(SweepRequest),
-            typeof(ExtractionRequest)
+            typeof(ExtractionRequest), typeof(LogFlushRequest)
         ]);
         var all = lanes.Embedding.Concat(lanes.Other).ToList();
         all.ShouldNotContain(t => t.RequestType == typeof(LogEntry) || t.RequestType == typeof(Measurement));

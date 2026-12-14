@@ -426,7 +426,7 @@ every other family, and each is read on its own schedule:
 | Setting | Key | Default |
 |---|---|---|
 | Minimum level | `logs.minimum-level.global` (Warning, Error or Critical — `Information` is unrepresentable in this sink) | `Warning` |
-| Buffer capacity | `logs.buffer-capacity.global` (ceiling `16384`) | `2048` entries |
+| Buffer capacity | `logs.buffer-capacity.global` (ceiling `16384`) | `16384` entries |
 | Flush interval | `logs.flush-interval-seconds.global` | `30` seconds |
 | Hard row ceiling | `logs.max-rows.global` (rows kept in `log_entries`; the 14-day window usually bites first) | `50000` rows |
 

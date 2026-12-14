@@ -258,6 +258,8 @@ internal static partial class AppRegistrations
             services.AddSingleton<IEventPump<SweepRequest>>(new EventPump<SweepRequest>(new PumpTopic(1, 1, true)));
             services.AddSingleton<IEventPump<ExtractionRequest>>(
                 new EventPump<ExtractionRequest>(new PumpTopic(1, 1, true)));
+            services.AddSingleton<IEventPump<LogFlushRequest>>(
+                new EventPump<LogFlushRequest>(new PumpTopic(1, 1, true)));
             // Lane 1 and the vacuum jobs must hold the same one.
             services.AddSingleton<LaneAdmission>();
             services.AddSingleton(static sp => new ExecutorLanes(
@@ -269,12 +271,14 @@ internal static partial class AppRegistrations
                     sp.GetRequiredService<MaintenanceCheckTurn>().CreateTopic(),
                     sp.GetRequiredService<MaintenanceJobTurn>().CreateTopic(),
                     sp.GetRequiredService<SweepTask>().CreateTopic(),
-                    sp.GetRequiredService<ExtractionTask>().CreateTopic()
+                    sp.GetRequiredService<ExtractionTask>().CreateTopic(),
+                    sp.GetRequiredService<LogFlusher>().CreateTopic()
                 ],
                 sp.GetRequiredService<LaneAdmission>()));
             services.AddSingleton(static sp => sp.GetRequiredService<MaintenanceCheckTurn>().CreateTrigger());
             services.AddSingleton(static sp => sp.GetRequiredService<SweepTask>().CreateTrigger());
             services.AddSingleton(static sp => sp.GetRequiredService<ExtractionTask>().CreateTrigger());
+            services.AddSingleton(static sp => sp.GetRequiredService<LogFlusher>().CreateTrigger());
             services.AddHostedService<Executor>();
         }
 
@@ -320,7 +324,8 @@ internal static partial class AppRegistrations
             services.AddSingleton<LogLevelFloor>();
             services.AddSingleton<ISecretValuesReader, SecretValuesReader>();
             services.AddRequiredSingleton<ILogStore, SqliteLogStore>();
-            services.AddHostedService<LogFlusher>();
+            services.AddSingleton<LogFlusher>();
+            services.AddHostedService(static sp => sp.GetRequiredService<LogFlusher>());
         }
 
         /// <summary>

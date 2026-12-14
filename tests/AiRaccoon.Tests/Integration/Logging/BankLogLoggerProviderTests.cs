@@ -1,3 +1,4 @@
+using AiRaccoon.Core.EventPump;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -269,6 +270,7 @@ public sealed class BankLogLoggerProviderTests : IAsyncLifetime
         var pump = host.Services.GetRequiredService<ILogBuffer>();
         var flusher = new LogFlusher(pump, new FailingLogStore(), new InMemorySettings(), new LogLevelFloor(),
             TimeProvider.System, TestTelemetry.None, NoOpMeasurementRecorder.Instance,
+            new EventPump<LogFlushRequest>(new PumpTopic(1, 1, true)),
             host.Services.GetRequiredService<ILoggerFactory>().CreateLogger<LogFlusher>())
         {
             StandardError = TextWriter.Null
