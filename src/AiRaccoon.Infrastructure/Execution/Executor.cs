@@ -16,9 +16,10 @@ public sealed partial class Executor(
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var parts = new[] { lanes.Embedding, lanes.Other }
-            .Where(topics => topics.Count > 0)
-            .Select(topics => (Func<CancellationToken, Task>)new Lane(topics).RunAsync)
+        // Admission guards the embedding lane only; a vacuum job runs outside it.
+        var parts = new[] { (Topics: lanes.Embedding, lanes.Admission), (Topics: lanes.Other, Admission: null) }
+            .Where(lane => lane.Topics.Count > 0)
+            .Select(lane => (Func<CancellationToken, Task>)new Lane(lane.Topics, lane.Admission).RunAsync)
             .Concat(triggers.Select(trigger => (Func<CancellationToken, Task>)trigger.RunAsync));
         return Task.WhenAll(parts.Select(part => RunPartAsync(part, stoppingToken)));
     }

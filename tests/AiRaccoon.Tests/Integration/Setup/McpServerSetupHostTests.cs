@@ -174,6 +174,19 @@ public class McpServerSetupHostTests : IAsyncLifetime
     }
 
     [RetryFact]
+    public void HttpHost_GivesBothVacuumJobsTheAdmissionLaneOneUses()
+    {
+        using var lease = LoopbackPort.Reserve();
+        var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
+
+        var admission = host.Services.GetRequiredService<ExecutorLanes>().Admission.ShouldNotBeNull();
+        var jobs = host.Services.GetRequiredService<IReadOnlyList<IMaintenanceJob>>();
+
+        jobs.OfType<VacuumJob>().ShouldHaveSingleItem().Admission.ShouldBeSameAs(admission);
+        jobs.OfType<Vec0ReclaimJob>().ShouldHaveSingleItem().Admission.ShouldBeSameAs(admission);
+    }
+
+    [RetryFact]
     public void HttpHost_StartsTheSchedulerAfterTheLogFlusher_SoItStopsFirst()
     {
         using var lease = LoopbackPort.Reserve();

@@ -1,8 +1,10 @@
 namespace AiRaccoon.Infrastructure.Execution;
 
 /// <summary>Visits its topics in declared order and runs one request per visit, one turn at a time.</summary>
-public sealed class Lane(IReadOnlyList<ILaneTopic> topics)
+public sealed class Lane(IReadOnlyList<ILaneTopic> topics, LaneAdmission? admission = null)
 {
+    private readonly LaneAdmission _admission = admission ?? new LaneAdmission();
+
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
@@ -11,7 +13,16 @@ public sealed class Lane(IReadOnlyList<ILaneTopic> topics)
             foreach (var topic in topics)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                ran |= await topic.RunOneAsync(cancellationToken);
+                // Entered before the topic drains, so a request stays queued while admission is closed.
+                await _admission.EnterTurnAsync(cancellationToken);
+                try
+                {
+                    ran |= await topic.RunOneAsync(cancellationToken);
+                }
+                finally
+                {
+                    _admission.ExitTurn();
+                }
             }
 
             if (!ran)

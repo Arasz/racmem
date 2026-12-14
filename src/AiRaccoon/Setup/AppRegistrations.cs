@@ -201,8 +201,8 @@ internal static partial class AppRegistrations
                     sp.GetRequiredService<IPlainTextChunker>(), sp.GetRequiredService<IEmbeddingService>(),
                     sp.GetRequiredService<IMemoryStore>(), sp.GetRequiredService<TimeProvider>(),
                     sp.GetRequiredService<ILogger<ChunkBoundaryRepairJob>>()),
-                new Vec0ReclaimJob(),
-                new VacuumJob(),
+                new Vec0ReclaimJob(sp.GetRequiredService<LaneAdmission>()),
+                new VacuumJob(admission: sp.GetRequiredService<LaneAdmission>()),
                 new MetricsRetentionJob(sp.GetRequiredService<TimeProvider>()),
                 new LogRetentionJob(sp.GetRequiredService<ILogRetentionService>(),
                     sp.GetRequiredService<ILogger<LogRetentionJob>>()),
@@ -242,12 +242,15 @@ internal static partial class AppRegistrations
             services.AddSingleton<IEventPump<SweepRequest>>(new EventPump<SweepRequest>(new PumpTopic(1, 1, true)));
             services.AddSingleton<IEventPump<ExtractionRequest>>(
                 new EventPump<ExtractionRequest>(new PumpTopic(1, 1, true)));
+            // Lane 1 and the vacuum jobs must hold the same one.
+            services.AddSingleton<LaneAdmission>();
             services.AddSingleton(static sp => new ExecutorLanes(
                 [sp.GetRequiredService<EmbedDrainTurn>().CreateTopic()],
                 [
                     sp.GetRequiredService<SweepTask>().CreateTopic(),
                     sp.GetRequiredService<ExtractionTask>().CreateTopic()
-                ]));
+                ],
+                sp.GetRequiredService<LaneAdmission>()));
             services.AddSingleton(static sp => sp.GetRequiredService<SweepTask>().CreateTrigger());
             services.AddSingleton(static sp => sp.GetRequiredService<ExtractionTask>().CreateTrigger());
             services.AddHostedService<Executor>();
