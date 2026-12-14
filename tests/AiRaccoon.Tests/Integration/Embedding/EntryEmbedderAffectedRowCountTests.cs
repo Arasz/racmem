@@ -13,7 +13,7 @@ namespace AiRaccoon.Tests.Integration.Embedding;
 /// <summary>
 ///     Review round on PR #530, finding F1: <see cref="EntryEmbedder.EmbedPendingBatchAsync" />
 ///     must return the count of rows whose <c>MarkEmbedded</c> UPDATE actually landed, not the
-///     count it read at SELECT time — <see cref="EmbedDrainTask" />'s no-spin safety argument
+///     count it read at SELECT time — <see cref="EmbedDrainTurn" />'s no-spin safety argument
 ///     for the re-signal (WP1) depends on it, and it was already true for
 ///     <see cref="CodeEmbedder" /> but not here.
 /// </summary>

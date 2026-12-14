@@ -3,19 +3,17 @@ using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Maintenance;
-using AiRaccoon.Infrastructure.Scheduling;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Sqlite;
 using Microsoft.Extensions.Logging;
 
 namespace AiRaccoon.Infrastructure.Embedding;
 
 /// <summary>
-///     The embed topic's only consumer, run by the background scheduler when a producer signals the pump,
-///     so the ONNX inference pool has one caller. Each pass drains up to
-///     <see cref="BankMaintenanceConfigKeys.EmbedRowsPerRunGlobal" /> rows of one corpus. The pump is a
-///     wake-up, not the record: <c>embed_state = 'pending'</c> is (ADR-0076).
+///     The embed topic's only consumer, run on lane 1, so the ONNX inference pool has one background caller.
+///     A turn drains one batch of one corpus; <c>embed_state = 'pending'</c> is the record, not the queue.
 /// </summary>
-public sealed class EmbedDrainTask(
+public sealed class EmbedDrainTurn(
     IEventPump<EmbedDrainRequest> pump,
     ISqliteConnectionFactory factory,
     IEntryEmbedder entryEmbedder,
@@ -24,8 +22,8 @@ public sealed class EmbedDrainTask(
     EmbedDrainReporter reporter,
     TimeProvider timeProvider,
     IOperationTelemetry telemetry,
-    ILogger<EmbedDrainTask> logger)
-    : ISignalledTask
+    ILogger<EmbedDrainTurn> logger)
+    : ILaneTurn
 {
     /// <summary>The topic's fixed channel bound — see <see cref="PumpTopic.Ceiling" />. Item space is 2 (<see cref="EmbedCorpus" />); 8 is slack, not a queue.</summary>
     internal const int PumpCeiling = 8;
@@ -39,50 +37,44 @@ public sealed class EmbedDrainTask(
     /// <summary>The most recently warned-about invalid raw value, or null once a valid one is seen — this pass runs every drain, so warning on every pass for a persistent bad value would never stop (review finding 2, #517).</summary>
     private string? _lastWarnedRowsPerRun;
 
-    /// <summary>
-    ///     Completed after each drain pass (success, failure, or a signal that raced to an
-    ///     empty pump); test seam.
-    /// </summary>
+    // Rows still to embed since the topic went from idle to busy; null while it is idle.
+    private long? _owed;
+
+    /// <summary>Counts each finished turn; test seam.</summary>
     internal TickSignal Drains { get; } = new();
 
-    public string Name => OperationName;
+    // The turn records the rows figure as this topic's lag, so the topic records none.
+    public ILaneTopic CreateTopic() => new LaneTopic<EmbedDrainRequest>(OperationName, pump, RunAsync,
+        TimeSpan.FromMinutes(10), timeProvider, null, logger);
 
-    public int Order => 2;
-
-    public TimeSpan ExpectedDuration => TimeSpan.FromMinutes(10);
-
-    /// <summary>A signal runs the drain; the interval is only a backstop, and the maintenance poll signals too.</summary>
-    public ValueTask<TimeSpan> ReadIntervalAsync(CancellationToken cancellationToken) => new(TimeSpan.FromHours(1));
-
-    public Task WaitForWorkAsync(CancellationToken cancellationToken) => pump.WaitForItemAsync(cancellationToken);
-
-    /// <summary>
-    ///     Takes one queued request and drains it, then returns the rows of both corpora still to embed. A pass
-    ///     that used its whole row budget also signals its corpus again.
-    /// </summary>
-    public async Task<long> RunAsync(CancellationToken cancellationToken)
+    /// <summary>Drains one batch of the request's corpus; a failure is logged, not thrown.</summary>
+    public async Task RunAsync(EmbedDrainRequest request, CancellationToken cancellationToken)
     {
-        // Taking the request releases its coalesce key, so a signal during the drain queues a new pass.
-        var taken = pump.DrainUpTo(1);
-        if (taken.Count == 0)
-        {
-            return await CountWaitingAsync(cancellationToken);
-        }
-
         try
         {
-            await DrainOnceAsync(taken[0], cancellationToken);
+            _owed ??= await CountWaitingAsync(cancellationToken);
+            var drained = await DrainOnceAsync(request, cancellationToken);
+            _owed = Math.Max(0, _owed.Value - drained);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            reporter.PassFailed(logger, taken[0].Corpus, ex);
+            reporter.PassFailed(logger, request.Corpus, ex);
         }
         finally
         {
+            ReportLag();
             Drains.Increment();
         }
+    }
 
-        return await CountWaitingAsync(cancellationToken);
+    private void ReportLag()
+    {
+        if (pump.QueuedCount == 0)
+        {
+            _owed = null;
+        }
+
+        reporter.DrainLag(OperationName, _owed ?? 0);
     }
 
     private async Task<long> CountWaitingAsync(CancellationToken cancellationToken)
@@ -93,7 +85,7 @@ public sealed class EmbedDrainTask(
     }
 
     /// <summary>One drain pass for one request: open a connection, drain up to the configured rows-per-run for its corpus. Test seam.</summary>
-    internal async Task DrainOnceAsync(EmbedDrainRequest request, CancellationToken cancellationToken)
+    internal async Task<int> DrainOnceAsync(EmbedDrainRequest request, CancellationToken cancellationToken)
     {
         reporter.PassStarted(logger, request.Corpus);
         using var pass = telemetry.Begin(OperationName);
@@ -128,6 +120,7 @@ public sealed class EmbedDrainTask(
             pass.RecordRows(drained);
             pass.Succeeded();
             reporter.PassFinished(logger, request.Corpus, drained, timeProvider.GetElapsedTime(startedAt));
+            return drained;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

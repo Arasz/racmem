@@ -31,8 +31,8 @@ public sealed class ExtractionMetricsTests
         var queue = new PromotionQueueService(queueStore, store, new UniformCountEvictionPolicy(),
             metrics, NullLogger<PromotionQueueService>.Instance, time);
         var runner = new SharedExtractionRunner(store, new SharedExtractionService(), queue, time);
-        var service = new ExtractionTask(store, runner, queue, TestTelemetry.None,
-            NullLogger<ExtractionTask>.Instance);
+        var service = new ExtractionTask(store, runner, queue, TestData.NewRequestPump<ExtractionRequest>(), time,
+            NoOpMeasurementRecorder.Instance, TestTelemetry.None, NullLogger<ExtractionTask>.Instance);
         return (service, queue);
     }
 

@@ -2,6 +2,7 @@ using System.Reflection;
 using AiRaccoon.Hosting.Common;
 using AiRaccoon.Hosting.Watchdog;
 using AiRaccoon.Infrastructure.Degradation;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Extraction;
 using AiRaccoon.Infrastructure.Embedding;
 using AiRaccoon.Infrastructure.Maintenance;
@@ -154,11 +155,22 @@ public class McpServerSetupHostTests : IAsyncLifetime
             .Where(t => t is { IsAbstract: false, IsInterface: false } && typeof(IBackgroundTask).IsAssignableFrom(t))
             .ToList();
 
-        declared.ShouldContain(typeof(SweepTask));
-        declared.ShouldContain(typeof(ExtractionTask));
         declared.ShouldContain(typeof(MaintenancePollTask));
-        declared.ShouldContain(typeof(EmbedDrainTask));
         host.Services.GetServices<IBackgroundTask>().Select(t => t.GetType()).ShouldBe(declared, ignoreOrder: true);
+    }
+
+    [RetryFact]
+    public void HttpHost_PutsEveryLaneTurnOnALane()
+    {
+        using var lease = LoopbackPort.Reserve();
+        var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
+
+        var turns = ProductAssemblies.All().SelectMany(a => a.GetTypes())
+            .Count(t => t is { IsAbstract: false, IsInterface: false } && typeof(ILaneTurn).IsAssignableFrom(t));
+        var lanes = host.Services.GetRequiredService<ExecutorLanes>();
+
+        (lanes.Embedding.Count + lanes.Other.Count).ShouldBe(turns);
+        host.Services.GetServices<IHostedService>().OfType<Executor>().ShouldHaveSingleItem();
     }
 
     [RetryFact]
@@ -171,6 +183,7 @@ public class McpServerSetupHostTests : IAsyncLifetime
 
         hosted.ShouldContain(typeof(LogFlusher));
         hosted.IndexOf(typeof(BackgroundScheduler)).ShouldBeGreaterThan(hosted.IndexOf(typeof(LogFlusher)));
+        hosted.IndexOf(typeof(Executor)).ShouldBeGreaterThan(hosted.IndexOf(typeof(LogFlusher)));
     }
 
     [RetryFact]

@@ -1,10 +1,10 @@
-using System.Diagnostics;
-using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Memory;
+using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Observability;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Extraction;
-using AiRaccoon.Infrastructure.Scheduling;
 using AiRaccoon.Observability;
+using AiRaccoon.Tests.TestHelpers;
 using AiRaccoon.Tests.Unit.Observability;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
+using System.Diagnostics;
 using Xunit;
 
 namespace AiRaccoon.Tests.Unit.Extraction;
@@ -35,21 +36,19 @@ public sealed class ExtractionTaskTests
         var queue = new FakePromotionQueue();
         var service = new ExtractionTask(store,
             new SharedExtractionRunner(store, new SharedExtractionService(), queue, time), queue,
+            TestData.NewRequestPump<ExtractionRequest>(), time, NoOpMeasurementRecorder.Instance,
             telemetry ?? TestTelemetry.None, logger);
         return (store, time, service, queue);
     }
 
-    private static BackgroundScheduler Scheduler(ExtractionTask task, FakeTimeProvider time) =>
-        new([task], time, new NoMeasurements(), TestTelemetry.None, NullLogger<BackgroundScheduler>.Instance);
+    private static Executor Run(ExtractionTask task, ICadenceTrigger trigger) =>
+        new(new ExecutorLanes([], [task.CreateTopic()]), [trigger], TestTelemetry.None, NullLogger<Executor>.Instance);
 
-    private static async Task WaitingAsync(BackgroundScheduler scheduler, int target) =>
-        (await scheduler.Waits.WaitAsync(target, TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken))
+    private static Executor Run(ExtractionTask task) => Run(task, task.CreateTrigger());
+
+    private static async Task WaitingAsync(CadenceTrigger<ExtractionRequest> trigger, int target) =>
+        (await trigger.Waits.WaitAsync(target, TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken))
         .ShouldBeTrue();
-
-    private sealed class NoMeasurements : IMeasurementRecorder
-    {
-        public void Record(Measurement measurement) { }
-    }
 
     [Fact]
     public async Task RunAsync_AFailedPass_IsLoggedOnce_AndNotThrown()
@@ -59,9 +58,8 @@ public sealed class ExtractionTaskTests
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
         store.ProjectListError = new InvalidOperationException("disk gone");
 
-        var waiting = await service.RunAsync(TestContext.Current.CancellationToken);
+        await service.RunAsync(TestContext.Current.CancellationToken);
 
-        waiting.ShouldBe(0);
         logger.Collector.GetSnapshot().Count(r => r.Id.Id == 505).ShouldBe(1);
     }
 
@@ -177,8 +175,8 @@ public sealed class ExtractionTaskTests
         var time = new FakeTimeProvider(FixedNow);
         var queue = new FakePromotionQueue();
         var runner = new SpyRunner(new SharedExtractionRunner(store, new SharedExtractionService(), queue, time));
-        var service = new ExtractionTask(store, runner, queue,
-            TestTelemetry.None, logger ?? NullLogger<ExtractionTask>.Instance);
+        var service = new ExtractionTask(store, runner, queue, TestData.NewRequestPump<ExtractionRequest>(), time,
+            NoOpMeasurementRecorder.Instance, TestTelemetry.None, logger ?? NullLogger<ExtractionTask>.Instance);
         return (store, time, service, queue, runner);
     }
 
@@ -302,7 +300,7 @@ public sealed class ExtractionTaskTests
         store.IntervalReadError = new InvalidOperationException("db busy");
 
         using var cts = new CancellationTokenSource();
-        var run = Scheduler(service, time).StartAsync(cts.Token);
+        var run = Run(service).StartAsync(cts.Token);
 
         // ExecuteAsync must fall back to the default interval and keep looping,
         // not fault (BackgroundService StopHost would kill the whole server).
@@ -318,23 +316,26 @@ public sealed class ExtractionTaskTests
     [Fact]
     public async Task ExecuteAsync_PollLoop_RespectsInterval_AndStopsOnCancellation()
     {
-        var (store, time, service, queue) = NewStack();
+        var turns = new TurnTelemetry(ExtractionTask.OperationName);
+        var (store, time, service, queue) = NewStack(NullLogger<ExtractionTask>.Instance, turns);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
         store.Settings[ExtractionConfigKeys.ModeGlobal] = "promote";
         store.Candidates["acme"] = [Row("h1", null, "organic fact about beta")];
 
         using var cts = new CancellationTokenSource();
-        var scheduler = Scheduler(service, time);
-        var run = scheduler.StartAsync(cts.Token);
+        var trigger = (CadenceTrigger<ExtractionRequest>)service.CreateTrigger();
+        using var executor = Run(service, trigger);
+        var run = executor.StartAsync(cts.Token);
 
-        // Each advance waits for the scheduler's timer, so none of them is lost.
-        await WaitingAsync(scheduler, 1);
+        // Each advance waits for the trigger's timer, so none of them is lost.
+        await WaitingAsync(trigger, 1);
         time.Advance(TimeSpan.FromMinutes(30));
-        await WaitingAsync(scheduler, 2);
+        (await turns.Turns.WaitAsync(1, TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken)).ShouldBeTrue();
+        await WaitingAsync(trigger, 2);
         queue.PromoteCalls.Count.ShouldBe(2); // 2 projects, one pass
 
         time.Advance(TimeSpan.FromMinutes(30));
-        await WaitingAsync(scheduler, 3);
+        (await turns.Turns.WaitAsync(2, TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken)).ShouldBeTrue();
         // Second pass proves the loop iterates.
         queue.PromoteCalls.Count.ShouldBe(4);
 
@@ -418,7 +419,7 @@ public sealed class ExtractionTaskTests
         store.ProjectListError = new SqliteException("database is locked", 5);
 
         using var cts = new CancellationTokenSource();
-        var run = Scheduler(service, time).StartAsync(cts.Token);
+        var run = Run(service).StartAsync(cts.Token);
 
         await AdvanceUntilAsync(time, TimeSpan.FromMinutes(30),
             () => logger.Collector.GetSnapshot().Any(r => r.Id.Id == 498),
@@ -442,7 +443,7 @@ public sealed class ExtractionTaskTests
         store.IntervalReadError = new SqliteException("database is locked", 5);
 
         using var cts = new CancellationTokenSource();
-        var run = Scheduler(service, time).StartAsync(cts.Token);
+        var run = Run(service).StartAsync(cts.Token);
 
         // The read at start is enough; a turn would read again and log a second line.
         await WaitUntilAsync(() => logger.Collector.GetSnapshot().Any(r => r.Id.Id == 497),

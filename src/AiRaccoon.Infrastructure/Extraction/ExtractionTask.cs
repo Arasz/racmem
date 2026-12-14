@@ -1,7 +1,9 @@
+using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
+using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Observability;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Maintenance;
-using AiRaccoon.Infrastructure.Scheduling;
 using AiRaccoon.Infrastructure.Sqlite;
 using Microsoft.Extensions.Logging;
 
@@ -16,24 +18,24 @@ public sealed partial class ExtractionTask(
     IMemoryStore store,
     ISharedExtractionRunner extraction,
     IPromotionQueue queue,
+    IEventPump<ExtractionRequest> pump,
+    TimeProvider timeProvider,
+    IMeasurementRecorder recorder,
     IOperationTelemetry telemetry,
     ILogger<ExtractionTask> logger)
-    : IBackgroundTask
+    : ILaneTurn
 {
     /// <summary>Span name and `operation` tag of one extraction pass.</summary>
     internal const string OperationName = "extraction.pass";
 
-    public string Name => "extraction";
+    public ILaneTopic CreateTopic() => new LaneTopic<ExtractionRequest>("extraction", pump,
+        (_, cancellationToken) => RunAsync(cancellationToken), TimeSpan.FromMinutes(5), timeProvider, recorder, logger);
 
-    public int Order => 4;
-
-    public TimeSpan ExpectedDuration => TimeSpan.FromMinutes(5);
-
-    public ValueTask<TimeSpan> ReadIntervalAsync(CancellationToken cancellationToken) =>
-        new(ReadIntervalSafeAsync(cancellationToken));
+    public ICadenceTrigger CreateTrigger() => new CadenceTrigger<ExtractionRequest>(pump, new ExtractionRequest(),
+        cancellationToken => new ValueTask<TimeSpan>(ReadIntervalSafeAsync(cancellationToken)), timeProvider, logger);
 
     /// <summary>One pass over every project; a failure is logged here and nothing is left waiting.</summary>
-    public async Task<long> RunAsync(CancellationToken cancellationToken)
+    public async Task RunAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -43,8 +45,6 @@ public sealed partial class ExtractionTask(
         {
             OnPassFailed(ex);
         }
-
-        return 0;
     }
 
     /// <summary>Interval from settings with a default fallback: a store failure must not kill the loop.</summary>

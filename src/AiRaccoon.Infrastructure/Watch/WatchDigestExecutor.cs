@@ -273,7 +273,7 @@ public sealed class WatchDigestExecutor(
         }
 
         // Signals whichever corpus the replace actually wrote to; rows stay embed_state='pending'
-        // (the durable outbox, ADR-0076) until EmbedDrainTask's single reader drains them.
+        // (the durable outbox, ADR-0076) until EmbedDrainTurn's single reader drains them.
         embedDrainPump.SignalWritten(replaceResult.Corpus);
 
         await watchStore.UpdateLastChangeAsync(projectId, normalizedWatch, Now(), cancellationToken);
