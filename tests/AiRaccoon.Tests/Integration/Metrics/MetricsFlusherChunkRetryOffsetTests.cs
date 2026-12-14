@@ -1,3 +1,4 @@
+using AiRaccoon.Core.EventPump;
 using System.Globalization;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Metrics;
@@ -71,6 +72,7 @@ public sealed class MetricsFlusherChunkRetryOffsetTests : IDisposable
         var time = new FakeTimeProvider(FixedNow);
         var store = new BusyAfterTheFirstPartialCommitStore(_inner, DropChunkFailureTriggerAsync);
         var flusher = new MetricsFlusher(buffer, store, new InMemorySettings(), time, TestTelemetry.None,
+            new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
             new FakeLogger<MetricsFlusher>());
 
         var flush = flusher.FlushOnceAsync(TestContext.Current.CancellationToken);

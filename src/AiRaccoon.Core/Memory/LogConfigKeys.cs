@@ -11,7 +11,7 @@ public static class LogConfigKeys
     ///     Sized for volume, not for symmetry with metrics: a log entry costs 2-6 KB, fifty times a
     ///     measurement, so a cap that is generous there is not one here.
     /// </summary>
-    public const int DefaultBufferCapacity = 2_048;
+    public const int DefaultBufferCapacity = 16_384;
 
     /// <summary>
     ///     Ceiling the CLI enforces on write, and the pump's fixed channel ceiling

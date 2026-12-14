@@ -258,6 +258,10 @@ internal static partial class AppRegistrations
             services.AddSingleton<IEventPump<SweepRequest>>(new EventPump<SweepRequest>(new PumpTopic(1, 1, true)));
             services.AddSingleton<IEventPump<ExtractionRequest>>(
                 new EventPump<ExtractionRequest>(new PumpTopic(1, 1, true)));
+            services.AddSingleton<IEventPump<LogFlushRequest>>(
+                new EventPump<LogFlushRequest>(new PumpTopic(1, 1, true)));
+            services.AddSingleton<IEventPump<MetricsFlushRequest>>(
+                new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)));
             // Lane 1 and the vacuum jobs must hold the same one.
             services.AddSingleton<LaneAdmission>();
             services.AddSingleton(static sp => new ExecutorLanes(
@@ -269,13 +273,18 @@ internal static partial class AppRegistrations
                     sp.GetRequiredService<MaintenanceCheckTurn>().CreateTopic(),
                     sp.GetRequiredService<MaintenanceJobTurn>().CreateTopic(),
                     sp.GetRequiredService<SweepTask>().CreateTopic(),
-                    sp.GetRequiredService<ExtractionTask>().CreateTopic()
+                    sp.GetRequiredService<ExtractionTask>().CreateTopic(),
+                    sp.GetRequiredService<LogFlusher>().CreateTopic(),
+                    sp.GetRequiredService<MetricsFlusher>().CreateTopic()
                 ],
                 sp.GetRequiredService<LaneAdmission>()));
             services.AddSingleton(static sp => sp.GetRequiredService<MaintenanceCheckTurn>().CreateTrigger());
             services.AddSingleton(static sp => sp.GetRequiredService<SweepTask>().CreateTrigger());
             services.AddSingleton(static sp => sp.GetRequiredService<ExtractionTask>().CreateTrigger());
+            services.AddSingleton(static sp => sp.GetRequiredService<LogFlusher>().CreateTrigger());
+            services.AddSingleton(static sp => sp.GetRequiredService<MetricsFlusher>().CreateTrigger());
             services.AddHostedService<Executor>();
+            services.AddHostedService<FlushLifecycleService>();
         }
 
         /// <summary>
@@ -304,7 +313,7 @@ internal static partial class AppRegistrations
             services.AddRequiredSingleton<IMetricsStore, SqliteMetricsStore>();
             services.AddRequiredSingleton<IProcessIoCounters, ProcessIoCounters>();
             services.AddRequiredSingleton<IRuntimeSampler, RuntimeMetricsSampler>();
-            services.AddHostedService<MetricsFlusher>();
+            services.AddSingleton<MetricsFlusher>();
             services.AddRequiredSingleton<IMetricsReportService, MetricsReportService>();
         }
 
@@ -320,7 +329,7 @@ internal static partial class AppRegistrations
             services.AddSingleton<LogLevelFloor>();
             services.AddSingleton<ISecretValuesReader, SecretValuesReader>();
             services.AddRequiredSingleton<ILogStore, SqliteLogStore>();
-            services.AddHostedService<LogFlusher>();
+            services.AddSingleton<LogFlusher>();
         }
 
         /// <summary>

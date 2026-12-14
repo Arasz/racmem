@@ -185,7 +185,7 @@ Feature: All background work goes through a two-lane executor
       Given a task whose turn does not return on its own
       When the server stops
       Then the host stops waiting within 10 seconds
-      And a final log flush runs last if the sink and time remain available
+      And a final log flush runs if the sink and time remain available, and the final metrics flush follows it
 
     Scenario: A regular flush still owns the sink at the deadline
       Given a regular log flush has not returned

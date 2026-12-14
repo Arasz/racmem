@@ -1,3 +1,4 @@
+using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Metrics;
@@ -35,6 +36,7 @@ public sealed class MetricsFlusherRetriesBusyTests
         var time = new FakeTimeProvider(FixedNow);
         var store = new FlakyMetricsStore(2);
         var flusher = new MetricsFlusher(buffer, store, new InMemorySettings(), time, TestTelemetry.None,
+            new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
             new FakeLogger<MetricsFlusher>());
 
         var flushTask = flusher.FlushOnceAsync(TestContext.Current.CancellationToken);
@@ -52,7 +54,8 @@ public sealed class MetricsFlusherRetriesBusyTests
         var time = new FakeTimeProvider(FixedNow);
         var store = new FlakyMetricsStore(3);
         var logger = new FakeLogger<MetricsFlusher>();
-        var flusher = new MetricsFlusher(buffer, store, new InMemorySettings(), time, TestTelemetry.None, logger);
+        var flusher = new MetricsFlusher(buffer, store, new InMemorySettings(), time, TestTelemetry.None, new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
+            logger);
 
         var flushTask = flusher.FlushOnceAsync(TestContext.Current.CancellationToken);
         await AdvanceUntilDoneAsync(time, flushTask, TestContext.Current.CancellationToken);
@@ -77,6 +80,7 @@ public sealed class MetricsFlusherRetriesBusyTests
         var time = new FakeTimeProvider(FixedNow);
         var store = new PartialCommitThenBusyStore(committed: 1);
         var flusher = new MetricsFlusher(buffer, store, new InMemorySettings(), time, TestTelemetry.None,
+            new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
             new FakeLogger<MetricsFlusher>());
 
         var flushTask = flusher.FlushOnceAsync(TestContext.Current.CancellationToken);
@@ -100,6 +104,7 @@ public sealed class MetricsFlusherRetriesBusyTests
         var time = new FakeTimeProvider(FixedNow);
         var store = new PartialCommitThenBusyStore(committed: 1);
         var flusher = new MetricsFlusher(buffer, store, new InMemorySettings(), time, TestTelemetry.None,
+            new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
             new FakeLogger<MetricsFlusher>());
         using var host = new CancellationTokenSource();
 

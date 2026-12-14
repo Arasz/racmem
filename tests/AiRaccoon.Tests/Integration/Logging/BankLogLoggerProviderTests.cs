@@ -1,3 +1,4 @@
+using AiRaccoon.Core.EventPump;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -269,6 +270,7 @@ public sealed class BankLogLoggerProviderTests : IAsyncLifetime
         var pump = host.Services.GetRequiredService<ILogBuffer>();
         var flusher = new LogFlusher(pump, new FailingLogStore(), new InMemorySettings(), new LogLevelFloor(),
             TimeProvider.System, TestTelemetry.None, NoOpMeasurementRecorder.Instance,
+            new EventPump<LogFlushRequest>(new PumpTopic(1, 1, true)),
             host.Services.GetRequiredService<ILoggerFactory>().CreateLogger<LogFlusher>())
         {
             StandardError = TextWriter.Null
@@ -307,21 +309,6 @@ public sealed class BankLogLoggerProviderTests : IAsyncLifetime
 
         host.Services.GetRequiredService<ILogBuffer>().QueuedCount.ShouldBe(1,
             "--log-level governs the console or quiet file; the bank sink's floor is logs.minimum-level.global");
-    }
-
-    /// <summary>Hosted services stop in reverse registration order, so "registered first" is "stops last".</summary>
-    [RetryFact]
-    public void TheSinksAreRegisteredFirst_SoTheyStopAfterEveryServiceThatMayStillLog()
-    {
-        var root = TestData.CreateTempRoot("ai-raccoon-bank-log-order");
-        _dataRoots.Add(root);
-        var options = new InfrastructureOptions { DataRoot = root, Scope = InstallScope.User, Quiet = true };
-
-        using var host = McpServerSetup.CreateServerHost(new ServerConfig(DefaultOptions.Port, McpTransport.Http, options));
-        var order = host.Services.GetServices<IHostedService>().Select(service => service.GetType()).ToList();
-
-        order.Take(2).ShouldBe([typeof(MetricsFlusher), typeof(LogFlusher)],
-            "the log sink drains last but one, and the metrics sink after it so the sink's loss count is still saved");
     }
 
     private static Exception CaptureFromADeepFrame()

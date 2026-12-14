@@ -1,3 +1,9 @@
+using AiRaccoon.Infrastructure.Metrics;
+using AiRaccoon.Infrastructure.Execution;
+using AiRaccoon.Core.Metrics;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using AiRaccoon.Core.EventPump;
 using System.Text;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Observability;
@@ -41,14 +47,17 @@ public sealed class LogFlusherTests
         IOperationTelemetry? telemetry = null,
         AiRaccoon.Core.Metrics.IMeasurementRecorder? recorder = null,
         TextWriter? standardError = null,
-        LogLevelFloor? minimumLevel = null) =>
+        LogLevelFloor? minimumLevel = null,
+        IEventPump<LogFlushRequest>? pump = null) =>
         new(buffer, store, settings ?? new InMemorySettings(),
             minimumLevel ?? new LogLevelFloor(), time ?? new FakeTimeProvider(FixedNow),
             telemetry ?? TestTelemetry.None, recorder ?? NoOpMeasurementRecorder.Instance,
-            NullLogger<LogFlusher>.Instance)
+            pump ?? NewPump(), NullLogger<LogFlusher>.Instance)
         {
             StandardError = standardError ?? TextWriter.Null
         };
+
+    private static EventPump<LogFlushRequest> NewPump() => new(new PumpTopic(1, 1, true));
 
     private static LogBuffer BufferWith(int entries)
     {
@@ -119,33 +128,243 @@ public sealed class LogFlusherTests
     }
 
     [RetryFact]
-    public async Task Pass_StopsAtTheDeadline()
+    public async Task APassPastItsExpectedTime_IsNotCancelled()
     {
-        var buffer = BufferWith(LogConfigKeys.PassRowCap + 3_000);
+        using var cancel = new CancellationTokenSource();
+        var buffer = BufferWith(4);
         var store = new ScriptedLogStore { HangSaves = true };
-        var recorder = new RecordingMeasurementRecorder();
         var time = new FakeTimeProvider(FixedNow);
-        var flusher = CreateFlusher(buffer, store, time: time, recorder: recorder);
+        var flusher = CreateFlusher(buffer, store, time: time);
 
-        var pass = flusher.FlushOnceAsync(TestContext.Current.CancellationToken);
-        time.Advance(LogFlusher.PassDeadline - TimeSpan.FromSeconds(1));
-        pass.IsCompleted.ShouldBeFalse(
-            "one second short of the deadline the store still has not answered, so the pass is still waiting on it");
+        var pass = flusher.FlushOnceAsync(cancel.Token);
+        time.Advance(LogFlusher.PassDeadline * 2);
 
-        time.Advance(TimeSpan.FromSeconds(2));
+        store.SaveToken.IsCancellationRequested.ShouldBeFalse("an overrun is reported by the topic, not cancelled");
+        await cancel.CancelAsync();
         await pass.WaitAsync(CompletionAllowance, TestContext.Current.CancellationToken);
-
-        store.BatchSaveCalls.ShouldBe(1,
-            "the pass is bounded by the deadline, so a store that never answers does not hold the pass forever");
-        recorder.Recorded.ShouldHaveSingleItem();
-        recorder.Recorded[0].Value.ShouldBe(LogConfigKeys.PassRowCap,
-            "the row cap bounded what the pass took, even though the buffer held more");
-        buffer.DrainUpTo(int.MaxValue).Count.ShouldBe(3_000,
-            "what the pass did not take stayed queued for the next pass");
     }
 
     [RetryFact]
-    public async Task StopAsync_MidFlush_CountsWhatItAbandoned()
+    public async Task AFlushTurn_TakesAtMost2000Rows_AndRequestsAFollowUp()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pump = NewPump();
+        var store = new ScriptedLogStore();
+        var buffer = BufferWith(LogConfigKeys.PassRowCap * 2 + 1);
+        var topic = CreateFlusher(buffer, store, pump: pump).CreateTopic();
+        pump.TryEnqueue(new LogFlushRequest());
+
+        (await topic.RunOneAsync(ct)).ShouldBeTrue();
+        store.Saved.Count.ShouldBe(LogConfigKeys.PassRowCap);
+        (await topic.RunOneAsync(ct)).ShouldBeTrue("a full batch left rows waiting");
+        (await topic.RunOneAsync(ct)).ShouldBeTrue("a full batch left one row waiting");
+        store.Saved.Count.ShouldBe(LogConfigKeys.PassRowCap * 2 + 1);
+        (await topic.RunOneAsync(ct)).ShouldBeFalse("a partial batch emptied the buffer");
+    }
+
+    [RetryFact]
+    public async Task AFlushTurn_RecordsNoMeasurement_SoAnIdleServerWritesNoMetrics()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pump = NewPump();
+        var recorder = new RecordingMeasurementRecorder();
+        var topic = CreateFlusher(BufferWith(1), new ScriptedLogStore(), recorder: recorder, pump: pump).CreateTopic();
+        pump.TryEnqueue(new LogFlushRequest());
+
+        (await topic.RunOneAsync(ct)).ShouldBeTrue();
+
+        recorder.Recorded.ShouldBeEmpty("a lag row per turn would make the metrics flush commit on every tick");
+    }
+
+    [RetryFact]
+    public async Task AFlushTurnWhoseSaveFailed_RequestsNoFollowUp()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pump = NewPump();
+        var topic = CreateFlusher(BufferWith(LogConfigKeys.PassRowCap + 1),
+            new ScriptedLogStore { FailSaves = true }, pump: pump).CreateTopic();
+        pump.TryEnqueue(new LogFlushRequest());
+
+        (await topic.RunOneAsync(ct)).ShouldBeTrue();
+
+        (await topic.RunOneAsync(ct)).ShouldBeFalse("a failing store must not be retried in a busy loop");
+    }
+
+    [RetryFact]
+    public async Task ADefaultBuffer_HoldsABurstOf10000_AndTheTurnsStoreItOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pump = NewPump();
+        var store = new ScriptedLogStore();
+        var buffer = new LogBuffer(LogConfigKeys.DefaultBufferCapacity);
+        for (var i = 0; i < 10_000; i++)
+        {
+            buffer.TryEnqueue(AnEntry($"burst {i}"));
+        }
+
+        var topic = CreateFlusher(buffer, store, pump: pump).CreateTopic();
+        pump.TryEnqueue(new LogFlushRequest());
+        while (await topic.RunOneAsync(ct))
+        {
+        }
+
+        buffer.DroppedCount.ShouldBe(0);
+        store.Saved.Select(e => e.Message).Distinct().Count().ShouldBe(10_000);
+        store.Saved.Count.ShouldBe(10_000);
+    }
+
+    [RetryFact]
+    public async Task TheTrigger_RequestsAFlush_AtTheConfiguredInterval()
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var pump = NewPump();
+        var time = new FakeTimeProvider(FixedNow);
+        var settings = new InMemorySettings();
+        settings.Values[LogConfigKeys.FlushIntervalSecondsGlobal] = "30";
+        var run = CreateFlusher(BufferWith(1), new ScriptedLogStore(), settings: settings, time: time, pump: pump)
+            .CreateTrigger().RunAsync(cancel.Token);
+
+        time.Advance(TimeSpan.FromSeconds(29));
+        pump.DrainUpTo(1).ShouldBeEmpty();
+        time.Advance(TimeSpan.FromSeconds(1));
+        await pump.WaitForItemAsync(cancel.Token).WaitAsync(TimeSpan.FromSeconds(10), cancel.Token);
+
+        pump.DrainUpTo(1).Count.ShouldBe(1);
+        await cancel.CancelAsync();
+        await Should.ThrowAsync<OperationCanceledException>(() => run);
+    }
+
+    [RetryFact]
+    public async Task TheFinalFlush_WaitsForTheActivePassToReleaseTheSink()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var cancelPass = new CancellationTokenSource();
+        var buffer = BufferWith(1);
+        var store = new ScriptedLogStore { HangSaves = true };
+        var flusher = CreateFlusher(buffer, store);
+        var pass = flusher.FlushOnceAsync(cancelPass.Token);
+        buffer.TryEnqueue(AnEntry("logged during shutdown"));
+
+        var final = flusher.FlushAtShutdownAsync(ct);
+
+        final.IsCompleted.ShouldBeFalse();
+        store.BatchSaveCalls.ShouldBe(1, "two writers must not share the sink");
+        store.HangSaves = false;
+        await cancelPass.CancelAsync();
+        await pass.WaitAsync(CompletionAllowance, ct);
+        await final.WaitAsync(CompletionAllowance, ct);
+        store.Saved.ShouldContain(e => e.Message == "logged during shutdown");
+    }
+
+    [RetryFact]
+    public async Task ASinkStillOwnedAtTheShutdownTimeout_IsReported_AndQueuedRowsAreCounted()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var cancelPass = new CancellationTokenSource();
+        var buffer = BufferWith(1);
+        var recorder = new RecordingMeasurementRecorder();
+        var time = new FakeTimeProvider(FixedNow);
+        var logger = new FakeLogger<LogFlusher>();
+        var flusher = new LogFlusher(buffer, new ScriptedLogStore { HangSaves = true }, new InMemorySettings(),
+                new LogLevelFloor(), time, TestTelemetry.None, recorder, NewPump(), logger)
+            { StandardError = TextWriter.Null };
+        var pass = flusher.FlushOnceAsync(cancelPass.Token);
+        buffer.TryEnqueue(AnEntry("never written"));
+
+        var final = flusher.FlushAtShutdownAsync(ct);
+        time.Advance(LogFlusher.ShutdownFlushTimeout + TimeSpan.FromSeconds(1));
+        await final.WaitAsync(CompletionAllowance, ct);
+
+        logger.Collector.GetSnapshot().Count(r => r.Id.Id == 992).ShouldBe(1);
+        recorder.Recorded.ShouldHaveSingleItem().Value.ShouldBe(1);
+        await cancelPass.CancelAsync();
+        await pass.WaitAsync(CompletionAllowance, ct);
+    }
+
+    [RetryFact]
+    public async Task ApplyBufferCapacity_UsesTheConfiguredSetting()
+    {
+        var settings = new InMemorySettings();
+        settings.Values[LogConfigKeys.BufferCapacityGlobal] = "2";
+        var buffer = new LogBuffer(LogConfigKeys.DefaultBufferCapacity);
+        var flusher = CreateFlusher(buffer, new ScriptedLogStore(), settings: settings);
+
+        await flusher.ApplyBufferCapacitySafeAsync(TestContext.Current.CancellationToken);
+
+        buffer.Capacity.ShouldBe(2);
+    }
+
+    [RetryFact]
+    public async Task ALogWrittenWhileAnotherServiceStops_IsStillStored()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var buffer = new LogBuffer(LogConfigKeys.DefaultBufferCapacity);
+        var store = new ScriptedLogStore();
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
+        // Registered first, so it stops after the flusher does.
+        builder.Services.AddSingleton<IHostedService>(new LogsWhenStopped(buffer));
+        builder.Services.AddSingleton<IHostedService>(new FlushLifecycleService(CreateFlusher(buffer, store),
+            new MetricsFlusher(new MeasurementBuffer(10), new NoMetricsStore(), new InMemorySettings(),
+                TimeProvider.System, TestTelemetry.None, new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
+                NullLogger<MetricsFlusher>.Instance), TestTelemetry.None));
+        using var host = builder.Build();
+        await host.StartAsync(ct);
+
+        await host.StopAsync(ct);
+
+        store.Saved.ShouldContain(e => e.Message == "stopping");
+    }
+
+    private sealed class RememberingMetricsStore : IMetricsStore
+    {
+        public List<Measurement> Saved { get; } = [];
+
+        public Task<MetricsSaveResult> SaveBatchAsync(IReadOnlyList<Measurement> measurements,
+            CancellationToken cancellationToken = default)
+        {
+            Saved.AddRange(measurements);
+            return Task.FromResult(new MetricsSaveResult(measurements.Count, measurements.Count, null));
+        }
+    }
+
+    [RetryFact]
+    public async Task TheShutdownLogLoss_IsWrittenByTheShutdownMetricsFlush()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var measurements = new MeasurementBuffer(10);
+        var store = new RememberingMetricsStore();
+        var lifecycle = new FlushLifecycleService(
+            CreateFlusher(BufferWith(3), new ScriptedLogStore { UnavailableTimes = int.MaxValue },
+                recorder: new MetricsRecorder(measurements, NullLogger<MetricsRecorder>.Instance)),
+            new MetricsFlusher(measurements, store, new InMemorySettings(), TimeProvider.System, TestTelemetry.None,
+                new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)), NullLogger<MetricsFlusher>.Instance),
+            TestTelemetry.None);
+
+        await lifecycle.StoppedAsync(ct);
+
+        store.Saved.ShouldContain(m => m.Name == LogConfigKeys.DroppedMetricName && m.Value == 3);
+    }
+
+    private sealed class NoMetricsStore : IMetricsStore
+    {
+        public Task<MetricsSaveResult> SaveBatchAsync(IReadOnlyList<Measurement> measurements,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new MetricsSaveResult(measurements.Count, measurements.Count, null));
+    }
+
+    private sealed class LogsWhenStopped(ILogBuffer buffer) : IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken)
+        {
+            buffer.TryEnqueue(AnEntry("stopping"));
+            return Task.CompletedTask;
+        }
+    }
+
+    [RetryFact]
+    public async Task FinalFlush_MidFlush_CountsWhatItAbandoned()
     {
         var buffer = BufferWith(4);
         var store = new ScriptedLogStore { HangSaves = true };
@@ -154,7 +373,7 @@ public sealed class LogFlusherTests
         var time = new FakeTimeProvider(FixedNow);
         var flusher = CreateFlusher(buffer, store, time: time, recorder: recorder, standardError: stderr);
 
-        var stop = flusher.StopAsync(CancellationToken.None);
+        var stop = flusher.FlushAtShutdownAsync(CancellationToken.None);
         time.Advance(LogFlusher.ShutdownFlushTimeout + TimeSpan.FromSeconds(1));
         await stop.WaitAsync(TestContext.Current.CancellationToken);
 
@@ -218,7 +437,7 @@ public sealed class LogFlusherTests
     ///     Counts queued entries that remain when the final flush cannot reach the store.
     /// </summary>
     [RetryFact]
-    public async Task StopAsync_StoreUnavailable_CountsWhatStayedQueued()
+    public async Task FinalFlush_StoreUnavailable_CountsWhatStayedQueued()
     {
         var buffer = BufferWith(4);
         var store = new ScriptedLogStore { UnavailableTimes = int.MaxValue };
@@ -226,7 +445,7 @@ public sealed class LogFlusherTests
         var stderr = new StringWriter();
         var flusher = CreateFlusher(buffer, store, recorder: recorder, standardError: stderr);
 
-        await flusher.StopAsync(TestContext.Current.CancellationToken);
+        await flusher.FlushAtShutdownAsync(TestContext.Current.CancellationToken);
 
         store.BatchSaveCalls.ShouldBe(0, "an unavailable store is never drained into");
         buffer.QueuedCount.ShouldBe(4, "the final pass left the entries in the pump");
@@ -249,40 +468,6 @@ public sealed class LogFlusherTests
         await Should.NotThrowAsync(() => flusher.FlushOnceAsync(TestContext.Current.CancellationToken));
 
         store.BatchSaveCalls.ShouldBe(1, "the store was still tried exactly once and the loss still counted");
-    }
-
-    /// <summary>
-    ///     The loop, not the pass, is what the host watches: the default
-    ///     <c>BackgroundServiceExceptionBehavior</c> stops the host on an exception out of
-    ///     <c>ExecuteAsync</c>, so the second tick has to still arrive after a pass that threw. The
-    ///     first pass fails its save and its stderr write; the second must run and save.
-    /// </summary>
-    [RetryFact]
-    public async Task ThePeriodicLoop_KeepsFlushingAfterAPassThrew()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var time = new FakeTimeProvider(FixedNow);
-        var buffer = BufferWith(1);
-        var store = new ScriptedLogStore { FailSaves = true };
-        var flusher = CreateFlusher(buffer, store, time: time, standardError: new BrokenPipeWriter());
-
-        await flusher.StartAsync(ct);
-        // Wait for the timer signal before advancing fake time, or the tick can be missed.
-        await flusher.TimerArmed.WaitAsync(1, ct);
-        time.Advance(TimeSpan.FromSeconds(LogConfigKeys.DefaultFlushIntervalSeconds));
-        (await flusher.Flushes.WaitAsync(1, TimeSpan.FromSeconds(10), ct))
-            .ShouldBeTrue($"the first pass must run; availability={store.AvailabilityCalls} saves={store.BatchSaveCalls}");
-
-        store.FailSaves = false;
-        buffer.TryEnqueue(AnEntry("after the throwing pass")).ShouldBeTrue();
-        time.Advance(TimeSpan.FromSeconds(LogConfigKeys.DefaultFlushIntervalSeconds));
-
-        (await flusher.Flushes.WaitAsync(2, TimeSpan.FromSeconds(10), ct))
-            .ShouldBeTrue("a pass that threw must not end the loop — the next tick has to flush");
-        store.Saved.ShouldContain(e => e.Message == "after the throwing pass",
-            "the loop's second pass wrote the entry queued after the failure");
-
-        await flusher.StopAsync(ct);
     }
 
     [RetryFact]
@@ -327,7 +512,7 @@ public sealed class LogFlusherTests
         var logger = new FakeLogger<LogFlusher>();
         var flusher = new LogFlusher(new LogBuffer(LogConfigKeys.MaxBufferCapacity), new ScriptedLogStore(),
                 new ThrowingSettings(), floor, new FakeTimeProvider(FixedNow), TestTelemetry.None,
-                NoOpMeasurementRecorder.Instance, logger)
+                NoOpMeasurementRecorder.Instance, NewPump(), logger)
             { StandardError = TextWriter.Null };
 
         await flusher.FlushOnceAsync(TestContext.Current.CancellationToken);
@@ -381,29 +566,30 @@ public sealed class LogFlusherTests
     }
 
     [RetryFact]
-    public async Task StopAsync_MoreQueuedThanOnePassTakes_WritesThemAll()
+    public async Task FinalFlush_MoreQueuedThanOnePassTakes_WritesThemAll()
     {
         var store = new ScriptedLogStore();
         var flusher = CreateFlusher(BufferWith(LogConfigKeys.PassRowCap + 48), store);
 
-        await flusher.StopAsync(TestContext.Current.CancellationToken);
+        await flusher.FlushAtShutdownAsync(TestContext.Current.CancellationToken);
 
         store.Saved.Count.ShouldBe(LogConfigKeys.PassRowCap + 48);
     }
 
     [RetryFact]
-    public async Task AnOlderRefusalReportFinishingLast_DoesNotReportTheNewerRefusalsAgain()
+    public async Task AnOlderRefusalReportFinishingAfterTheShutdownCount_DoesNotReportTheNewerRefusalsAgain()
     {
         var ct = TestContext.Current.CancellationToken;
         var buffer = new LogBuffer(1);
         var recorder = new RecordingMeasurementRecorder();
-        var stderr = new OverlappingPassWriter();
+        var stderr = new OverlappingReportWriter();
         var flusher = CreateFlusher(buffer, new ScriptedLogStore(), recorder: recorder, standardError: stderr);
         stderr.DuringFirstLine = () =>
         {
             buffer.TryEnqueue(AnEntry());
             buffer.TryEnqueue(AnEntry());
-            flusher.FlushOnceAsync(ct).GetAwaiter().GetResult();
+            // The shutdown flush giving up on a held sink is the one report that overlaps a pass.
+            flusher.FlushAtShutdownAsync(new CancellationToken(true)).GetAwaiter().GetResult();
         };
         buffer.TryEnqueue(AnEntry());
         buffer.TryEnqueue(AnEntry());
@@ -411,11 +597,11 @@ public sealed class LogFlusherTests
         await flusher.FlushOnceAsync(ct);
         await flusher.FlushOnceAsync(ct);
 
-        recorder.Recorded.Count.ShouldBe(2, "each pass that found new refusals records once, and the last found none");
+        recorder.Recorded.Count.ShouldBe(2, "the pass and the shutdown count record once each; the last pass finds nothing new");
     }
 
-    /// <summary>Runs a second pass while the first is still writing its report line.</summary>
-    private sealed class OverlappingPassWriter : TextWriter
+    /// <summary>Runs a second report while the first is still writing its line.</summary>
+    private sealed class OverlappingReportWriter : TextWriter
     {
         public Action? DuringFirstLine { get; set; }
 
@@ -464,7 +650,9 @@ public sealed class LogFlusherTests
 
         public bool FailSaves { get; set; }
 
-        public bool HangSaves { get; init; }
+        public bool HangSaves { get; set; }
+
+        public CancellationToken SaveToken { get; private set; }
 
         public int AvailabilityCalls { get; private set; }
 
@@ -500,6 +688,7 @@ public sealed class LogFlusherTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             BatchSaveCalls++;
+            SaveToken = cancellationToken;
             if (HangSaves)
             {
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);

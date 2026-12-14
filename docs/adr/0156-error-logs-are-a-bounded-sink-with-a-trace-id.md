@@ -250,3 +250,18 @@ scripts, so the composition passes `NullDisclosureSink` there and writes nothing
 
 The floor itself is unchanged for genuine log records, which is what it was introduced for: the
 `System.Net.Http.HttpClient` relay lines still stay quiet at `Warning`.
+
+## Amendment 2026-12-14: the flush runs on the executor (ADR-0174)
+
+The sink no longer owns a timer. A cadence trigger requests a flush, lane 2 writes at most 2,000 rows per
+turn, and a full batch that was saved requests the next turn. A failed save requests nothing, so a failing
+store cannot make the lane spin.
+
+The 8 second pass deadline no longer cancels a turn. It is the expected time, and a longer turn is reported.
+The shutdown flush keeps its 5 second bound. It runs after every hosted service has stopped, so their last
+entries are written. A lock makes the turn and the shutdown flush take turns at the store.
+
+The buffer default rises from 2,048 to 16,384 entries, so a burst survives while lane 2 is busy.
+
+The metrics flush moved the same way (ADR-0174): 5,000 rows per turn, no cancel at 8 seconds, and a shutdown
+flush that runs after the log one. Rows it cannot take are counted as abandoned.

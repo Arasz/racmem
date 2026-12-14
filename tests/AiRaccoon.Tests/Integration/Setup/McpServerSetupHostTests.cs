@@ -1,3 +1,4 @@
+using AiRaccoon.Core.Memory;
 using System.Reflection;
 using AiRaccoon.Hosting.Common;
 using AiRaccoon.Hosting.Watchdog;
@@ -188,15 +189,38 @@ public class McpServerSetupHostTests : IAsyncLifetime
     }
 
     [RetryFact]
-    public void HttpHost_StartsTheExecutorAfterTheLogFlusher_SoItStopsFirst()
+    public async Task HttpHost_AppliesBothConfiguredBufferCapacities_AtStart()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var lease = LoopbackPort.Reserve();
+        using (var seed = (WebApplication)McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port)))
+        {
+            await seed.Services.GetRequiredService<ISettingsStore>()
+                .SetSettingAsync(LogConfigKeys.BufferCapacityGlobal, "4096", ct);
+            await seed.Services.GetRequiredService<ISettingsStore>()
+                .SetSettingAsync(MetricsConfigKeys.BufferCapacityGlobal, "17", ct);
+        }
+
+        using var host = (WebApplication)McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
+        lease.Dispose();
+        await host.StartAsync(ct);
+
+        host.Services.GetRequiredService<ILogBuffer>().Capacity.ShouldBe(4096);
+        host.Services.GetRequiredService<IMeasurementBuffer>().Capacity.ShouldBe(17);
+        await host.StopAsync(ct);
+    }
+
+    [RetryFact]
+    public void HttpHost_RunsBothFlushesOnTheOtherLane()
     {
         using var lease = LoopbackPort.Reserve();
         var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
 
-        var hosted = host.Services.GetServices<IHostedService>().Select(s => s.GetType()).ToList();
-
-        hosted.ShouldContain(typeof(LogFlusher));
-        hosted.IndexOf(typeof(Executor)).ShouldBeGreaterThan(hosted.IndexOf(typeof(LogFlusher)));
+        host.Services.GetRequiredService<ExecutorLanes>().Other
+            .ShouldContain(topic => topic.RequestType == typeof(LogFlushRequest));
+        host.Services.GetRequiredService<ExecutorLanes>().Other
+            .ShouldContain(topic => topic.RequestType == typeof(MetricsFlushRequest));
+        host.Services.GetServices<IHostedService>().ShouldContain(service => service is FlushLifecycleService);
     }
 
     [RetryFact]

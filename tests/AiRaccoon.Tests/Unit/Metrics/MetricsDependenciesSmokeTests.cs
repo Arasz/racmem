@@ -35,6 +35,6 @@ public sealed class MetricsDependenciesSmokeTests : IDisposable
         using var provider = services.BuildServiceProvider();
 
         provider.GetRequiredService<IMeasurementRecorder>().ShouldBeOfType<MetricsRecorder>();
-        provider.GetServices<IHostedService>().OfType<MetricsFlusher>().ShouldHaveSingleItem();
+        provider.GetRequiredService<MetricsFlusher>().ShouldNotBeNull();
     }
 }

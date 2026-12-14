@@ -1,3 +1,7 @@
+using AiRaccoon.Core.Observability;
+using AiRaccoon.Infrastructure.Execution;
+using AiRaccoon.Infrastructure.Logging;
+using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Maintenance;
@@ -12,6 +16,7 @@ using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using xRetry.v3;
 using Xunit;
+using LogEntry = AiRaccoon.Core.Observability.LogEntry;
 
 namespace AiRaccoon.Tests.Integration.Setup;
 
@@ -47,19 +52,20 @@ public sealed class PerformanceCommandsRoundTripTests : IDisposable
         var buffer = new MeasurementBuffer(MetricsConfigKeys.DefaultBufferCapacity);
         var time = new FakeTimeProvider(FixedNow);
         var flusher = new MetricsFlusher(buffer, new NoopMetricsStore(), settings, time, TestTelemetry.None,
+            new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
             NullLogger<MetricsFlusher>.Instance);
 
-        using var cts = new CancellationTokenSource();
-        var run = flusher.StartAsync(cts.Token);
-        await flusher.TimerArmed.WaitAsync(1, TestContext.Current.CancellationToken);
+        var logs = new LogFlusher(new LogBuffer(1), new NoLogStore(), settings, new LogLevelFloor(), time,
+            TestTelemetry.None, NoOpMeasurementRecorder.Instance,
+            new EventPump<LogFlushRequest>(new PumpTopic(1, 1, true)), NullLogger<LogFlusher>.Instance);
+        await new FlushLifecycleService(logs, flusher, TestTelemetry.None)
+            .StartingAsync(TestContext.Current.CancellationToken);
 
-        buffer.Capacity.ShouldBe(17, "MetricsFlusher must have read the CLI-set capacity at startup, not the default");
-        run.IsFaulted.ShouldBeFalse();
-        await flusher.StopAsync(TestContext.Current.CancellationToken);
+        buffer.Capacity.ShouldBe(17, "MetricsFlusher must have read the CLI-set capacity, not the default");
     }
 
-    /// <summary>MetricsFlusher.ReadFlushIntervalSafeAsync re-reads the interval inside the periodic
-    /// loop — "next flush tick" in product terms.</summary>
+    /// <summary>MetricsFlusher.ReadFlushIntervalSafeAsync re-reads the interval for the
+    /// cadence trigger — "next flush tick" in product terms.</summary>
     [RetryFact]
     public async Task SetFlushInterval_IsAppliedByMetricsFlusher_OnTheNextTick()
     {
@@ -73,21 +79,23 @@ public sealed class PerformanceCommandsRoundTripTests : IDisposable
         var store = new RecordingMetricsStore();
         var time = new FakeTimeProvider(FixedNow);
         var flusher = new MetricsFlusher(buffer, store, settings, time, TestTelemetry.None,
+            new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
             NullLogger<MetricsFlusher>.Instance);
 
         using var cts = new CancellationTokenSource();
-        var run = flusher.StartAsync(cts.Token);
-        await flusher.TimerArmed.WaitAsync(1, TestContext.Current.CancellationToken);
+        var topic = flusher.CreateTopic();
+        var run = flusher.CreateTrigger().RunAsync(cts.Token);
 
-        // The flusher's own tick, on fake time: advance once past the interval, then wait on the
-        // flush signal itself — no wall-clock verdict (PR #464).
-        time.Advance(TimeSpan.FromSeconds(5));
-        await flusher.Flushes.WaitAsync(1, TestContext.Current.CancellationToken);
+        time.Advance(TimeSpan.FromSeconds(4));
+        (await topic.RunOneAsync(cts.Token)).ShouldBeFalse("the CLI-set interval has not passed");
+        time.Advance(TimeSpan.FromSeconds(1));
+        await topic.WaitForRequestAsync(cts.Token).WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
+        (await topic.RunOneAsync(cts.Token)).ShouldBeTrue();
 
         store.Saved.ShouldContain(m => m.Name == "metrics.flush.duration_ms",
-            "the flusher must have ticked at the CLI-set 5s interval, not the 30s default");
+            "the flush must have run at the CLI-set 5s interval, not the 30s default");
         run.IsFaulted.ShouldBeFalse();
-        await flusher.StopAsync(TestContext.Current.CancellationToken);
+        await cts.CancelAsync();
     }
 
     /// <summary>MetricsRetentionJob re-reads the retention window on every maintenance pass —
@@ -128,6 +136,16 @@ public sealed class PerformanceCommandsRoundTripTests : IDisposable
         public override Task<string?> GetSettingAsync(string key, CancellationToken cancellationToken = default) => inner.GetSettingAsync(key, cancellationToken);
 
         public override Task SetSettingAsync(string key, string value, CancellationToken cancellationToken = default) => inner.SetSettingAsync(key, value, cancellationToken);
+    }
+
+    private sealed class NoLogStore : ILogStore
+    {
+        public Task<bool> IsAvailableAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+        public Task<long> GetOrCreateSnapshotAsync(CancellationToken cancellationToken = default) => Task.FromResult(1L);
+
+        public Task<LogSaveResult> SaveBatchAsync(IReadOnlyList<LogEntry> entries,
+            CancellationToken cancellationToken = default) => Task.FromResult(new LogSaveResult(entries.Count, null));
     }
 
     private sealed class NoopMetricsStore : IMetricsStore
