@@ -156,7 +156,19 @@ public class ConfigCommandsMaintenanceTests : IDisposable
 
         exit.ShouldBe(0);
         outp.ShouldContain("checkpoint interval: 60 min");
-        outp.ShouldContain("vacuum interval: 7 days");
+        outp.ShouldContain("vacuum interval: 4 hours");
+    }
+
+    [RetryFact]
+    public async Task MaintenanceList_ShowsTheDefaultVacuumInterval_WhenTheSettingDoesNotParse()
+    {
+        var store = new FakeConfigStore();
+        store.Settings[BankMaintenanceConfigKeys.VacuumIntervalDaysGlobal] = "weekly";
+
+        var (exit, outp, _) = await Run(["settings", "maintenance", "store", "list"], store);
+
+        exit.ShouldBe(0);
+        outp.ShouldContain("vacuum interval: 4 hours");
     }
 
     [RetryFact]

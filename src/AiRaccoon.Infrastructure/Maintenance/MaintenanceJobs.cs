@@ -2,6 +2,7 @@ using AiRaccoon.Core.Chunking;
 using AiRaccoon.Core.Ingestion;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Infrastructure.Embedding;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Ingestion;
 using AiRaccoon.Infrastructure.Logging;
 using AiRaccoon.Infrastructure.Sqlite;
@@ -14,18 +15,7 @@ namespace AiRaccoon.Infrastructure.Maintenance;
 /// <summary>Cadences the jobs run at. Settings, because every one of these numbers is expected to move.</summary>
 public static class MaintenanceJobDefaults
 {
-    /// <summary>
-    ///     Was 7 days on a per-process clock, which no short-lived process ever reached. Two hours
-    ///     on a bank-persisted clock is a cadence a real process actually hits, and VACUUM measured
-    ///     0.6 s on a 183 MB bank — the cost that made the old caution unnecessary.
-    /// </summary>
-    public static readonly TimeSpan VacuumInterval = TimeSpan.FromHours(2);
-
-    /// <summary>
-    ///     How often the metrics reaper checks for rows past the retention window. Independent of
-    ///     <see cref="VacuumInterval" /> even though it starts at the same value — the two jobs
-    ///     reap different tables for different reasons and each may move on its own.
-    /// </summary>
+    /// <summary>How often the metrics reaper checks for rows past the retention window.</summary>
     public static readonly TimeSpan MetricsRetentionInterval = TimeSpan.FromHours(2);
 
     /// <summary>
@@ -37,21 +27,26 @@ public static class MaintenanceJobDefaults
 
 /// <summary>
 ///     VACUUM + ANALYZE. Converted from the hosted service's own timer (ADR-0070). An explicitly
-///     configured <c>maintenance.vacuum-interval-days</c> still wins — the CLI verb that sets it did
-///     not stop meaning anything — and only the DEFAULT moved from 7 days to 2 hours.
+///     configured <c>maintenance.vacuum-interval-days</c> still wins over the default
+///     <see cref="BankMaintenanceConfigKeys.DefaultVacuumInterval" />.
 /// </summary>
-public sealed class VacuumJob(Func<SqliteConnection, CancellationToken, Task<TimeSpan?>>? configuredInterval = null)
+public sealed class VacuumJob(
+    Func<SqliteConnection, CancellationToken, Task<TimeSpan?>>? configuredInterval = null,
+    LaneAdmission? admission = null)
     : IMaintenanceJob
 {
     public const string JobName = "vacuum";
 
     private TimeSpan? _resolved;
 
+    /// <summary>Held closed while the job compacts the bank.</summary>
+    internal LaneAdmission Admission { get; } = admission ?? new LaneAdmission();
+
     public string Name => JobName;
 
     public string DisplayName => "compact the bank";
 
-    public TimeSpan? Interval => _resolved ?? MaintenanceJobDefaults.VacuumInterval;
+    public TimeSpan? Interval => _resolved ?? BankMaintenanceConfigKeys.DefaultVacuumInterval;
 
     public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
@@ -59,9 +54,15 @@ public sealed class VacuumJob(Func<SqliteConnection, CancellationToken, Task<Tim
         // The trailing semicolons are load-bearing: Dapper infers CommandType.StoredProcedure for a
         // SQL string with no whitespace, so a bare "VACUUM" throws "The CommandType 'StoredProcedure'
         // is not supported" instead of running. Found by a test asserting the job actually ran.
-        await connection.ExecuteAsync(new CommandDefinition("VACUUM;", cancellationToken: cancellationToken));
-        // VACUUM drops sqlite_stat1, so ANALYZE has to follow it rather than precede it.
-        await connection.ExecuteAsync(new CommandDefinition("ANALYZE;", cancellationToken: cancellationToken));
+        await Admission.RunClosedAsync(async () =>
+        {
+            await connection.ExecuteAsync(new CommandDefinition("VACUUM;", cancellationToken: cancellationToken));
+            // VACUUM drops sqlite_stat1, so ANALYZE has to follow it rather than precede it.
+            await connection.ExecuteAsync(new CommandDefinition("ANALYZE;", cancellationToken: cancellationToken));
+            // A busy checkpoint returns a row, not an error; the periodic checkpoint picks it up.
+            await connection.ExecuteAsync(new CommandDefinition("PRAGMA wal_checkpoint(TRUNCATE);",
+                cancellationToken: cancellationToken));
+        }, cancellationToken);
         return false;
     }
 
@@ -76,7 +77,9 @@ public sealed class VacuumJob(Func<SqliteConnection, CancellationToken, Task<Tim
 
         var raw = await connection.ReadSettingAsync(BankMaintenanceConfigKeys.VacuumIntervalDaysGlobal,
             cancellationToken);
-        _resolved = raw is null ? null : TimeSpan.FromDays(BankMaintenanceConfigKeys.ParseVacuumIntervalDays(raw));
+        _resolved = BankMaintenanceConfigKeys.ParseVacuumIntervalDays(raw) is { } days
+            ? TimeSpan.FromDays(days)
+            : null;
     }
 }
 
@@ -86,7 +89,7 @@ public sealed class VacuumJob(Func<SqliteConnection, CancellationToken, Task<Tim
 ///     v9 rebuilds both vec0 tables and frees 42 MB on a real bank, and the file does not shrink
 ///     until something vacuums it.
 /// </summary>
-public sealed class Vec0ReclaimJob : IMaintenanceJob
+public sealed class Vec0ReclaimJob(LaneAdmission? admission = null) : IMaintenanceJob
 {
     public const string JobName = "vec0-reclaim";
 
@@ -97,10 +100,18 @@ public sealed class Vec0ReclaimJob : IMaintenanceJob
     /// <summary>Once ever. The shape it reclaims is created exactly once, by the v9 migration.</summary>
     public TimeSpan? Interval => null;
 
+    /// <summary>Held closed while the job compacts the bank.</summary>
+    internal LaneAdmission Admission { get; } = admission ?? new LaneAdmission();
+
     public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        await connection.ExecuteAsync(new CommandDefinition("VACUUM;", cancellationToken: cancellationToken));
+        await Admission.RunClosedAsync(async () =>
+        {
+            await connection.ExecuteAsync(new CommandDefinition("VACUUM;", cancellationToken: cancellationToken));
+            await connection.ExecuteAsync(new CommandDefinition("PRAGMA wal_checkpoint(TRUNCATE);",
+                cancellationToken: cancellationToken));
+        }, cancellationToken);
         return false;
     }
 }

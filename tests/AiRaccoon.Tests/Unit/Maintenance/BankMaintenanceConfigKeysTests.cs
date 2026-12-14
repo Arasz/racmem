@@ -23,10 +23,10 @@ public sealed class BankMaintenanceConfigKeysTests
     }
 
     [Fact]
-    public void Defaults_Are60Minutes_And7Days()
+    public void Defaults_Are60Minutes_And4Hours()
     {
         BankMaintenanceConfigKeys.DefaultCheckpointIntervalMinutes.ShouldBe(60);
-        BankMaintenanceConfigKeys.DefaultVacuumIntervalDays.ShouldBe(7);
+        BankMaintenanceConfigKeys.DefaultVacuumInterval.ShouldBe(TimeSpan.FromHours(4));
     }
 
     [Theory]
@@ -54,10 +54,9 @@ public sealed class BankMaintenanceConfigKeysTests
     [InlineData("abc")]
     [InlineData("0")]
     [InlineData("-1")]
-    public void ParseVacuumIntervalDays_Invalid_ReturnsDefault(string? value)
+    public void ParseVacuumIntervalDays_Invalid_ReturnsNull(string? value)
     {
-        BankMaintenanceConfigKeys.ParseVacuumIntervalDays(value)
-            .ShouldBe(BankMaintenanceConfigKeys.DefaultVacuumIntervalDays);
+        BankMaintenanceConfigKeys.ParseVacuumIntervalDays(value).ShouldBeNull();
     }
 
     [Fact]

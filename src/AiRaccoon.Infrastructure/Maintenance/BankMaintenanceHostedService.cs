@@ -278,14 +278,6 @@ public sealed partial class BankMaintenanceHostedService(
             TimeSpan.FromMinutes(BankMaintenanceConfigKeys.DefaultCheckpointIntervalMinutes),
             ex => Log.IntervalReadFailed(logger, ex), cancellationToken);
 
-    private Task<int> ReadVacuumIntervalDaysSafeAsync(SqliteConnection connection,
-        CancellationToken cancellationToken) =>
-        BackgroundLoop.ReadOrFallbackAsync(
-            ct => ReadIntervalAsync(connection, BankMaintenanceConfigKeys.VacuumIntervalDaysGlobal,
-                BankMaintenanceConfigKeys.ParseVacuumIntervalDays, ct),
-            BankMaintenanceConfigKeys.DefaultVacuumIntervalDays, ex => Log.IntervalReadFailed(logger, ex),
-            cancellationToken);
-
     private static async Task<int> ReadIntervalAsync(SqliteConnection connection, string key,
         Func<string?, int> parse, CancellationToken cancellationToken) =>
         parse(await connection.ReadSettingAsync(key, cancellationToken));
