@@ -17,6 +17,9 @@ public interface IMaintenanceJob
     /// <summary>How often to run, or null to run exactly once per bank, ever — unless <see cref="HasWorkAsync" /> overrides that (an on-demand job).</summary>
     TimeSpan? Interval { get; }
 
+    /// <summary>Re-reads a configurable <see cref="Interval" />; the runner calls it before each due check.</summary>
+    Task RefreshIntervalAsync(SqliteConnection connection, CancellationToken cancellationToken) => Task.CompletedTask;
+
     /// <summary>True when the job rewrites entry rows, so it must not run beside the embedding lane.</summary>
     bool RewritesEntries => false;
 

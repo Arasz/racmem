@@ -36,8 +36,7 @@ public sealed partial class BackgroundWorkGateTests
         // To move onto the executor.
         "AiRaccoon.Infrastructure/Logging/LogFlusher.cs: : BackgroundService x1",
         "AiRaccoon.Infrastructure/Logging/LogFlusher.cs: new PeriodicTimer( x1",
-        "AiRaccoon.Infrastructure/Maintenance/BankMaintenanceHostedService.cs: : BackgroundService x1",
-        "AiRaccoon.Infrastructure/Maintenance/BankMaintenanceHostedService.cs: new PeriodicTimer( x1",
+        "AiRaccoon.Infrastructure/Maintenance/BankMaintenanceHostedService.cs: IHostedService x1",
         "AiRaccoon.Infrastructure/Metrics/MetricsFlusher.cs: : BackgroundService x1",
         "AiRaccoon.Infrastructure/Metrics/MetricsFlusher.cs: new PeriodicTimer( x1",
         "AiRaccoon.Infrastructure/Watch/WatchHostedService.cs: : BackgroundService x1",

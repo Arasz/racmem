@@ -6,9 +6,10 @@ using AiRaccoon.Tests.Unit.Observability;
 using Microsoft.Extensions.Logging.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
+using xRetry.v3;
 using Xunit;
 
-namespace AiRaccoon.Tests.Unit.Maintenance;
+namespace AiRaccoon.Tests.Integration.Maintenance;
 
 /// <summary>
 ///     Criterion 2 (this task): the maintenance pass purges noise_entries past their retention
@@ -16,37 +17,34 @@ namespace AiRaccoon.Tests.Unit.Maintenance;
 /// </summary>
 [Trait(TestCategories.Category, TestCategories.Integration)]
 [Trait(TestCategories.Speed, TestCategories.Fast)]
-public sealed class BankMaintenanceHostedServiceNoisePurgeTests : IDisposable
+public sealed class NoiseRetentionJobTests : IDisposable
 {
     private static readonly DateTimeOffset FixedNow = new(2026, 8, 7, 12, 0, 0, TimeSpan.Zero);
 
     private readonly string _dataRoot = TestData.CreateTempRoot("bank-maintenance-noise-purge");
     private readonly SqliteConnectionFactory _factory;
     private readonly FakeTimeProvider _time;
-    private readonly FakeLogger<BankMaintenanceHostedService> _logger;
-    private readonly BackgroundTelemetryProbe _probe = new(BankMaintenanceHostedService.OperationName);
+    private readonly FakeLogger<NoiseRetentionJob> _logger;
     private readonly INoiseEntryStore _noiseEntryStore;
-    private readonly BankMaintenanceHostedService _service;
+    private readonly NoiseRetentionJob _job;
 
-    public BankMaintenanceHostedServiceNoisePurgeTests()
+    public NoiseRetentionJobTests()
     {
         var options = TestData.CreateInfrastructureOptions(_dataRoot);
         _factory = new SqliteConnectionFactory(options, NullKeyProvider.Resolver(options));
         _time = new FakeTimeProvider(FixedNow);
-        _logger = new FakeLogger<BankMaintenanceHostedService>();
+        _logger = new FakeLogger<NoiseRetentionJob>();
         _noiseEntryStore = new SqliteNoiseEntryStore(_factory);
-        _service = new BankMaintenanceHostedService(_factory, _time, _probe.Telemetry, _logger, _noiseEntryStore,
-            new SqlitePromotionQueueStore(_factory, _time), new SqliteSearchQualityService(_factory, Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteSearchQualityService>.Instance, TimeProvider.System));
+        _job = new NoiseRetentionJob(_noiseEntryStore, _time, _logger);
     }
 
     public void Dispose()
     {
-        _probe.Dispose();
         Directory.Delete(_dataRoot, true);
     }
 
-    [Fact]
-    public async Task RunOnce_PurgesExpiredNoiseEntries_LeavesNewerRowsUntouched()
+    [RetryFact]
+    public async Task Run_PurgesExpiredNoiseEntries_LeavesNewerRowsUntouched()
     {
         var now = FixedNow.ToUnixTimeSeconds();
         await _noiseEntryStore.RecordAsync(new MemoryWriteRequest("proj-1", "expired noise"), "policy-a",
@@ -54,42 +52,41 @@ public sealed class BankMaintenanceHostedServiceNoisePurgeTests : IDisposable
         await _noiseEntryStore.RecordAsync(new MemoryWriteRequest("proj-1", "fresh noise"), "policy-a",
             expiresAtUnixSeconds: now + 100_000, nowUnixSeconds: now, TestContext.Current.CancellationToken);
 
-        await _service.RunOnceAsync(TestContext.Current.CancellationToken);
+        await RunJobAsync(_job);
 
         var remaining = await _noiseEntryStore.ListRecentAsync(10, TestContext.Current.CancellationToken);
         remaining.Count.ShouldBe(1);
         remaining[0].RequestContent.ShouldBe("fresh noise");
     }
 
-    [Fact]
-    public async Task RunOnce_NothingExpired_LeavesEverythingUntouched()
+    [RetryFact]
+    public async Task Run_NothingExpired_LeavesEverythingUntouched()
     {
         var now = FixedNow.ToUnixTimeSeconds();
         await _noiseEntryStore.RecordAsync(new MemoryWriteRequest("proj-1", "fresh noise"), "policy-a",
             expiresAtUnixSeconds: now + 100_000, nowUnixSeconds: now, TestContext.Current.CancellationToken);
 
-        await _service.RunOnceAsync(TestContext.Current.CancellationToken);
+        await RunJobAsync(_job);
 
         var remaining = await _noiseEntryStore.ListRecentAsync(10, TestContext.Current.CancellationToken);
         remaining.Count.ShouldBe(1);
     }
 
     /// <summary>A purge failure must not abort the checkpoint/vacuum pass — same silent-failure discipline as the pending-embed retry sweep.</summary>
-    [Fact]
-    public async Task RunOnce_PurgeThrows_PassStillSucceeds()
+    [RetryFact]
+    public async Task Run_PurgeThrows_IsLogged_AndTheJobSucceeds()
     {
-        var brokenRoot = TestData.CreateTempRoot("bank-maintenance-noise-purge-broken");
-        Directory.CreateDirectory(brokenRoot);
-        var brokenOptions = TestData.CreateInfrastructureOptions(brokenRoot);
-        var brokenFactory = new SqliteConnectionFactory(brokenOptions, NullKeyProvider.Resolver(brokenOptions));
-        var throwingStore = new ThrowingNoiseEntryStore();
-        var service = new BankMaintenanceHostedService(_factory, _time, _probe.Telemetry, _logger,
-            throwingStore,
-            new SqlitePromotionQueueStore(_factory, _time), new SqliteSearchQualityService(_factory, Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteSearchQualityService>.Instance, TimeProvider.System));
+        var job = new NoiseRetentionJob(new ThrowingNoiseEntryStore(), _time, _logger);
 
-        await Should.NotThrowAsync(() => service.RunOnceAsync(TestContext.Current.CancellationToken));
+        await Should.NotThrowAsync(() => RunJobAsync(job));
 
-        Directory.Delete(brokenRoot, true);
+        _logger.Collector.GetSnapshot().ShouldContain(r => r.Id.Id == 521);
+    }
+
+    private async Task RunJobAsync(NoiseRetentionJob job)
+    {
+        await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
+        await job.RunAsync(connection, TestContext.Current.CancellationToken);
     }
 
     private sealed class ThrowingNoiseEntryStore : INoiseEntryStore

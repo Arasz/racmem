@@ -184,6 +184,7 @@ internal static partial class AppRegistrations
         {
             services.AddRequiredSingleton<ISweepService, SweepService>();
             services.AddSingleton<MaintenanceJobRunner>();
+            services.AddSingleton<WalCheckpointJob>();
             // One retention pass for both callers: the reaper below and `logs prune`.
             services.AddSingleton<ILogRetentionService, LogRetentionService>();
 
@@ -218,7 +219,14 @@ internal static partial class AppRegistrations
 
                 new PendingEmbedJob(sp.GetRequiredService<IEntryEmbedder>(), sp.GetRequiredService<IEventPump<EmbedDrainRequest>>()),
 
-                new CodeReindexJob(sp.GetRequiredService<ICodeEmbedder>(), sp.GetRequiredService<IEventPump<EmbedDrainRequest>>())
+                new CodeReindexJob(sp.GetRequiredService<ICodeEmbedder>(), sp.GetRequiredService<IEventPump<EmbedDrainRequest>>()),
+
+                sp.GetRequiredService<WalCheckpointJob>(),
+                new NoiseRetentionJob(sp.GetRequiredService<INoiseEntryStore>(), sp.GetRequiredService<TimeProvider>(),
+                    sp.GetRequiredService<ILogger<NoiseRetentionJob>>()),
+                new PromotionAndSearchQualityRetentionJob(sp.GetRequiredService<IPromotionQueueStore>(),
+                    sp.GetRequiredService<ISearchQualityService>(), sp.GetRequiredService<TimeProvider>(),
+                    sp.GetRequiredService<ILogger<PromotionAndSearchQualityRetentionJob>>())
             ]);
             services.AddHostedService<BankMaintenanceHostedService>();
             services.AddHostedService<ProjectIdAliasCacheHostedService>();
