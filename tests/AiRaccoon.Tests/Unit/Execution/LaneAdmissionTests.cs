@@ -53,6 +53,57 @@ public sealed class LaneAdmissionTests
         await executor.StopAsync(ct).WaitAsync(Bound, ct);
     }
 
+    [Fact]
+    public async Task ALaneTurn_ThatClosesItsOwnAdmission_IsRefused_InsteadOfWaitingForItself()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var admission = new LaneAdmission();
+        var topic = new ClosingTopic(admission);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var lane = new Lane([topic], admission).RunAsync(stop.Token);
+
+        var refusal = await topic.Outcome.Task.WaitAsync(Bound, ct);
+
+        refusal.ShouldBeOfType<InvalidOperationException>();
+        await stop.CancelAsync();
+        var exception = await Record.ExceptionAsync(() => lane.WaitAsync(Bound, ct));
+        (exception is null or OperationCanceledException).ShouldBeTrue(exception?.ToString());
+        await admission.CloseAsync(ct).WaitAsync(Bound, ct);
+    }
+
+    private sealed class ClosingTopic(LaneAdmission admission) : ILaneTopic
+    {
+        private int _runs;
+
+        public TaskCompletionSource<Exception?> Outcome { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Type RequestType => typeof(ClosingTopic);
+
+        public Task WaitForRequestAsync(CancellationToken cancellationToken) =>
+            Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+
+        public async Task<bool> RunOneAsync(CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _runs) > 1)
+            {
+                return false;
+            }
+
+            try
+            {
+                await admission.RunClosedAsync(() => Task.CompletedTask, cancellationToken);
+                Outcome.SetResult(null);
+            }
+            catch (InvalidOperationException ex)
+            {
+                Outcome.SetResult(ex);
+            }
+
+            return true;
+        }
+    }
+
     private sealed class OneRequestTopic(bool held) : ILaneTopic
     {
         private int _runs;

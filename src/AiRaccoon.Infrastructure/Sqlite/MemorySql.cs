@@ -316,7 +316,7 @@ internal static class MemorySql
         "ORDER BY id LIMIT @limit";
 
     /// <summary>
-    ///     Bank-wide pending-row existence check for PendingEmbedJob.HasWorkAsync, polled every 15s (BankMaintenanceHostedService.OnDemandPollInterval) — EXISTS short-circuits on the first row instead of counting the whole backlog on every
+    ///     Bank-wide pending-row existence check for PendingEmbedJob.HasWorkAsync, asked at every 15 s due-check — EXISTS short-circuits on the first row instead of counting the whole backlog on every
     ///     poll. INDEXED BY is required: after ANALYZE on an all-embedded bank the planner scans the table.
     /// </summary>
     public const string HasPendingEmbed =
@@ -388,7 +388,7 @@ internal static class MemorySql
     ///     S2: excludes a row that crossed CodeCorpusSchema.MaxEmbedAttempts (the literal 3 below MUST track
     ///     that constant — a const string can't interpolate a const int, so LoggerMessageEventIdTests-style
     ///     drift protection isn't available here; MaxEmbedAttemptsSqlLiteralTests pins the two together instead),
-    ///     or a permanently-poisoned row would keep this (and therefore the 15s on-demand poll) true forever.
+    ///     or a permanently-poisoned row would keep this (and therefore the 15 s due-check) true forever.
     /// </summary>
     public const string HasPendingCodeEmbed =
         "SELECT EXISTS(SELECT 1 FROM code_entries INDEXED BY idx_code_entries_embed_state WHERE embed_state = 'pending' AND embed_attempts < 3 LIMIT 1)";

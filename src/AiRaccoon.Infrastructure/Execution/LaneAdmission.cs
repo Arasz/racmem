@@ -4,6 +4,7 @@ namespace AiRaccoon.Infrastructure.Execution;
 public sealed class LaneAdmission
 {
     private readonly Lock _gate = new();
+    private readonly AsyncLocal<bool> _inTurn = new();
     private int _activeTurns;
     private TaskCompletionSource? _drained;
 
@@ -41,9 +42,25 @@ public sealed class LaneAdmission
         }
     }
 
+    /// <summary>Whether a close is pending or in force; test seam.</summary>
+    internal bool IsClosed
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _reopened is not null;
+            }
+        }
+    }
+
+    /// <summary>Marks the caller's flow as inside an admitted turn, which may not close the lane.</summary>
+    internal void MarkTurn(bool inTurn) => _inTurn.Value = inTurn;
+
     /// <summary>Stops new turns at once, then waits for the running ones. Call <see cref="Open" /> even if this throws.</summary>
     public async Task CloseAsync(CancellationToken cancellationToken)
     {
+        ThrowIfInTurn();
         Task drained;
         lock (_gate)
         {
@@ -63,6 +80,8 @@ public sealed class LaneAdmission
     /// <summary>Runs <paramref name="work" /> while closed and reopens however it ends.</summary>
     public async Task RunClosedAsync(Func<Task> work, CancellationToken cancellationToken)
     {
+        // Before the try: a refused caller must not reopen a lane someone else closed.
+        ThrowIfInTurn();
         try
         {
             await CloseAsync(cancellationToken);
@@ -81,6 +100,14 @@ public sealed class LaneAdmission
             _reopened?.TrySetResult();
             _reopened = null;
             _drained = null;
+        }
+    }
+
+    private void ThrowIfInTurn()
+    {
+        if (_inTurn.Value)
+        {
+            throw new InvalidOperationException("A turn on this lane cannot close it: it would wait for itself.");
         }
     }
 

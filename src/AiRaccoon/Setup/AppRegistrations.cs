@@ -28,7 +28,6 @@ using AiRaccoon.Infrastructure.Ingestion;
 using AiRaccoon.Infrastructure.Logging;
 using AiRaccoon.Infrastructure.Maintenance;
 using AiRaccoon.Infrastructure.Metrics;
-using AiRaccoon.Infrastructure.Scheduling;
 using AiRaccoon.Infrastructure.Observability;
 using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Infrastructure.Promotion;
@@ -185,7 +184,6 @@ internal static partial class AppRegistrations
         {
             services.AddRequiredSingleton<ISweepService, SweepService>();
             services.AddSingleton<MaintenanceJobRunner>();
-            services.AddSingleton<IBackgroundTask, MaintenancePollTask>();
             // One retention pass for both callers: the reaper below and `logs prune`.
             services.AddSingleton<ILogRetentionService, LogRetentionService>();
 
@@ -239,18 +237,34 @@ internal static partial class AppRegistrations
         /// <summary>The executor and the topics of its two lanes, in the order each lane visits them.</summary>
         private void RegisterExecutor()
         {
+            services.AddSingleton<IEventPump<MaintenanceCheckRequest>>(
+                new EventPump<MaintenanceCheckRequest>(new PumpTopic(1, 1, true)));
+            // Room for every job at once: a refused request would drop a due job until the next check.
+            services.AddSingleton<IEventPump<MaintenanceJobRequest>>(
+                new EventPump<MaintenanceJobRequest>(new PumpTopic(64, 64, true)));
+            services.AddSingleton<IEventPump<ModelMigrationRequest>>(
+                new EventPump<ModelMigrationRequest>(new PumpTopic(1, 1, true)));
+            services.AddSingleton<MaintenanceCheckTurn>();
+            services.AddSingleton<MaintenanceJobTurn>();
+            services.AddSingleton<ModelMigrationTurn>();
             services.AddSingleton<IEventPump<SweepRequest>>(new EventPump<SweepRequest>(new PumpTopic(1, 1, true)));
             services.AddSingleton<IEventPump<ExtractionRequest>>(
                 new EventPump<ExtractionRequest>(new PumpTopic(1, 1, true)));
             // Lane 1 and the vacuum jobs must hold the same one.
             services.AddSingleton<LaneAdmission>();
             services.AddSingleton(static sp => new ExecutorLanes(
-                [sp.GetRequiredService<EmbedDrainTurn>().CreateTopic()],
                 [
+                    sp.GetRequiredService<EmbedDrainTurn>().CreateTopic(),
+                    sp.GetRequiredService<ModelMigrationTurn>().CreateTopic()
+                ],
+                [
+                    sp.GetRequiredService<MaintenanceCheckTurn>().CreateTopic(),
+                    sp.GetRequiredService<MaintenanceJobTurn>().CreateTopic(),
                     sp.GetRequiredService<SweepTask>().CreateTopic(),
                     sp.GetRequiredService<ExtractionTask>().CreateTopic()
                 ],
                 sp.GetRequiredService<LaneAdmission>()));
+            services.AddSingleton(static sp => sp.GetRequiredService<MaintenanceCheckTurn>().CreateTrigger());
             services.AddSingleton(static sp => sp.GetRequiredService<SweepTask>().CreateTrigger());
             services.AddSingleton(static sp => sp.GetRequiredService<ExtractionTask>().CreateTrigger());
             services.AddHostedService<Executor>();
@@ -411,7 +425,6 @@ internal static partial class AppRegistrations
         {
             services.AddSingleton<ExtractionTask>();
             services.AddSingleton<SweepTask>();
-            services.AddHostedService<BackgroundScheduler>();
         }
 
         private void RegisterWatchServices()

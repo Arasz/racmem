@@ -17,6 +17,9 @@ public interface IMaintenanceJob
     /// <summary>How often to run, or null to run exactly once per bank, ever — unless <see cref="HasWorkAsync" /> overrides that (an on-demand job).</summary>
     TimeSpan? Interval { get; }
 
+    /// <summary>True when the job rewrites entry rows, so it must not run beside the embedding lane.</summary>
+    bool RewritesEntries => false;
+
     /// <summary>
     ///     Runs, returning true when it created rows that still need embedding. Only then does the
     ///     pass sweep again: vacuum and reclaim never make work, and an unconditional extra sweep

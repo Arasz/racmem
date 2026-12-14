@@ -18,6 +18,8 @@ public sealed partial class NoteChunkOrderRepairJob(ILogger<NoteChunkOrderRepair
 
     public TimeSpan? Interval => null;
 
+    public bool RewritesEntries => true;
+
     public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
         var report = await new NoteChunkOrderRepair().RunAsync(connection, cancellationToken);

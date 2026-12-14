@@ -1,10 +1,14 @@
 using System.Diagnostics;
 using AiRaccoon.Core.Memory.Filtering;
 using AiRaccoon.Infrastructure.Maintenance;
+using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Infrastructure.Sqlite;
 using AiRaccoon.Observability;
+using AiRaccoon.Setup;
 using AiRaccoon.Tests.Unit.Observability;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Testing;
@@ -100,6 +104,23 @@ public sealed class BankMaintenanceHostedServiceRunOnceTests : IDisposable
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_stat1'";
         return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
+    }
+
+    [RetryFact]
+    public async Task BankMaintenance_RunsNoJobs()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.RegisterMemoryServices(new InfrastructureOptions { DataRoot = _dataRoot, Scope = InstallScope.User });
+        await using var provider = services.BuildServiceProvider();
+        var service = provider.GetServices<IHostedService>().OfType<BankMaintenanceHostedService>().Single();
+
+        await service.RunOnceAsync(TestContext.Current.CancellationToken);
+
+        await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT count(*) FROM maintenance_jobs";
+        Convert.ToInt64(await command.ExecuteScalarAsync(TestContext.Current.CancellationToken)).ShouldBe(0);
     }
 
     [RetryFact]

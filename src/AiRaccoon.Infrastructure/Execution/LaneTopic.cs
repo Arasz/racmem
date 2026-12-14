@@ -17,7 +17,8 @@ public sealed partial class LaneTopic<TRequest>(
     TimeSpan expectedDuration,
     TimeProvider timeProvider,
     IMeasurementRecorder? recorder,
-    ILogger logger) : ILaneTopic
+    ILogger logger,
+    LogLevel retryLogLevel = LogLevel.Warning) : ILaneTopic
     where TRequest : notnull
 {
     private readonly IEventPump<TRequest> _pump = Coalescing(pump);
@@ -81,7 +82,7 @@ public sealed partial class LaneTopic<TRequest>(
         var failures = _failures.GetValueOrDefault(request) + 1;
         if (failures < MaxAttempts)
         {
-            Log.TurnFailed(logger, name, failures, exception);
+            Log.TurnFailed(logger, retryLogLevel, name, failures, exception);
             if (_pump.TryEnqueue(request) || _pump.IsQueued(request))
             {
                 _failures[request] = failures;
@@ -108,8 +109,9 @@ public sealed partial class LaneTopic<TRequest>(
 
     internal static partial class Log
     {
-        [LoggerMessage(EventId = 541, Level = LogLevel.Warning, Message = "Request {Topic} failed, attempt {Attempt}")]
-        public static partial void TurnFailed(ILogger logger, string topic, int attempt, Exception exception);
+        [LoggerMessage(EventId = 541, Message = "Request {Topic} failed, attempt {Attempt}")]
+        public static partial void TurnFailed(ILogger logger, LogLevel level, string topic, int attempt,
+            Exception exception);
 
         [LoggerMessage(EventId = 542, Level = LogLevel.Error,
             Message = "Request {Topic} dropped after {Attempts} failures")]

@@ -312,57 +312,6 @@ public sealed class MaintenanceJobRunnerTests : IDisposable
         row.LastRunAt.ShouldBe(Start.AddHours(2).ToUnixTimeSeconds());
     }
 
-    [RetryFact]
-    public async Task TwoPassesAtOnce_RunAJobOnce()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await using var first = await OpenAsync();
-        await using var second = await OpenAsync();
-        var job = new GatedJob();
-        var runner = Runner(new NoOpMeasurementRecorder());
-
-        var running = runner.RunDueAsync(first, [job], ct);
-        await job.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
-        // Called directly: it has reached the gate, or passed it, before the first job is released.
-        var waiting = runner.RunDueAsync(second, [job], ct);
-        var overlapped = await Task.WhenAny(job.EnteredTwice.Task, Task.Delay(TimeSpan.FromMilliseconds(500), ct)) ==
-                         job.EnteredTwice.Task;
-        job.Release.SetResult();
-        await running;
-        await waiting;
-
-        overlapped.ShouldBeFalse("a second pass started the job while the first still ran it");
-        job.Runs.ShouldBe(1);
-    }
-
-    private sealed class GatedJob : IMaintenanceJob
-    {
-        private int _runs;
-
-        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource EnteredTwice { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public int Runs => _runs;
-        public string Name => "gated";
-        public string DisplayName => "gated";
-        public TimeSpan? Interval => null;
-
-        public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
-        {
-            if (Interlocked.Increment(ref _runs) == 1)
-            {
-                Entered.SetResult();
-            }
-            else
-            {
-                EnteredTwice.TrySetResult();
-            }
-
-            await Release.Task.WaitAsync(cancellationToken);
-            return false;
-        }
-    }
-
     /// <summary>
     ///     WP3 (#477): a completed run records `job.&lt;name&gt;.duration_ms`; the duration the runner
     ///     already computes at :71/:94 for the log line goes to the measurement recorder too, under
@@ -449,6 +398,76 @@ public sealed class MaintenanceJobRunnerTests : IDisposable
         await Runner(recorder).RunDueAsync(connection, [job], TestContext.Current.CancellationToken);
 
         recorder.Recorded.ShouldBeEmpty();
+    }
+
+    [RetryFact]
+    public async Task FindDue_ReturnsDueJobsInListOrder_WithoutRunningThem()
+    {
+        await using var connection = await OpenAsync();
+        var first = new CountingJob("due-first", TimeSpan.FromHours(2));
+        var idle = new CountingJob("not-due-yet", TimeSpan.FromHours(2));
+        var last = new CountingJob("due-last", interval: null);
+        var broken = new CountingJob("broken-check", interval: null) { ThrowFromHasWorkAsync = true };
+        await Runner().RunJobAsync(connection, idle, TestContext.Current.CancellationToken);
+
+        var due = await Runner().FindDueAsync(connection, [first, idle, broken, last], TestContext.Current.CancellationToken);
+
+        due.Jobs.ShouldBe([first, last]);
+        due.CheckFailures.ShouldHaveSingleItem().Name.ShouldBe("broken-check");
+        first.Runs.ShouldBe(0);
+        last.Runs.ShouldBe(0);
+    }
+
+    [RetryFact]
+    public async Task RunJob_Success_StampsTheLedger()
+    {
+        await using var connection = await OpenAsync();
+        var job = new CountingJob("stamped", TimeSpan.FromHours(2));
+
+        var outcome = await Runner().RunJobAsync(connection, job, TestContext.Current.CancellationToken);
+
+        outcome.Ran.ShouldBeTrue();
+        job.Runs.ShouldBe(1);
+        (await LedgerStampAsync(connection, "stamped")).ShouldBe(Start.ToUnixTimeSeconds());
+    }
+
+    [RetryTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunJob_FailureOrCancellation_LeavesNoStamp(bool cancelled)
+    {
+        await using var connection = await OpenAsync();
+        var job = new FailingRunJob(cancelled
+            ? new OperationCanceledException("stopped")
+            : new InvalidOperationException("job failed"));
+
+        var run = () => Runner().RunJobAsync(connection, job, TestContext.Current.CancellationToken);
+
+        if (cancelled)
+        {
+            await Should.ThrowAsync<OperationCanceledException>(run);
+        }
+        else
+        {
+            var outcome = await run();
+            outcome.Ran.ShouldBeFalse();
+            outcome.Error.ShouldBe("job failed");
+        }
+
+        (await LedgerStampAsync(connection, job.Name)).ShouldBeNull();
+    }
+
+    private static Task<long?> LedgerStampAsync(SqliteConnection connection, string name) =>
+        connection.ExecuteScalarAsync<long?>("SELECT last_run_at FROM maintenance_jobs WHERE name = @name", new { name });
+
+    private sealed class FailingRunJob(Exception failure) : IMaintenanceJob
+    {
+        public string Name => "failing-run";
+        public string DisplayName => "failing run";
+        public TimeSpan? Interval => null;
+
+        public ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken) =>
+            throw failure;
     }
 
     private MaintenanceJobRunner Runner(IMeasurementRecorder? measurements = null) =>
