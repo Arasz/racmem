@@ -15,9 +15,6 @@ namespace AiRaccoon.Infrastructure.Maintenance;
 /// <summary>Cadences the jobs run at. Settings, because every one of these numbers is expected to move.</summary>
 public static class MaintenanceJobDefaults
 {
-    /// <summary>Time between vacuums when no interval is configured, on the bank-persisted clock.</summary>
-    public static readonly TimeSpan VacuumInterval = TimeSpan.FromHours(4);
-
     /// <summary>How often the metrics reaper checks for rows past the retention window.</summary>
     public static readonly TimeSpan MetricsRetentionInterval = TimeSpan.FromHours(2);
 
@@ -31,7 +28,7 @@ public static class MaintenanceJobDefaults
 /// <summary>
 ///     VACUUM + ANALYZE. Converted from the hosted service's own timer (ADR-0070). An explicitly
 ///     configured <c>maintenance.vacuum-interval-days</c> still wins over the default
-///     <see cref="MaintenanceJobDefaults.VacuumInterval" />.
+///     <see cref="BankMaintenanceConfigKeys.DefaultVacuumInterval" />.
 /// </summary>
 public sealed class VacuumJob(
     Func<SqliteConnection, CancellationToken, Task<TimeSpan?>>? configuredInterval = null,
@@ -49,7 +46,7 @@ public sealed class VacuumJob(
 
     public string DisplayName => "compact the bank";
 
-    public TimeSpan? Interval => _resolved ?? MaintenanceJobDefaults.VacuumInterval;
+    public TimeSpan? Interval => _resolved ?? BankMaintenanceConfigKeys.DefaultVacuumInterval;
 
     public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
@@ -80,7 +77,9 @@ public sealed class VacuumJob(
 
         var raw = await connection.ReadSettingAsync(BankMaintenanceConfigKeys.VacuumIntervalDaysGlobal,
             cancellationToken);
-        _resolved = raw is null ? null : TimeSpan.FromDays(BankMaintenanceConfigKeys.ParseVacuumIntervalDays(raw));
+        _resolved = BankMaintenanceConfigKeys.ParseVacuumIntervalDays(raw) is { } days
+            ? TimeSpan.FromDays(days)
+            : null;
     }
 }
 

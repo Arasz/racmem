@@ -97,6 +97,21 @@ public sealed class VacuumJobTests : IDisposable
         (await RunCountAsync(connection)).ShouldBe(2);
     }
 
+    [RetryFact]
+    public async Task AnUnparsableInterval_FallsBackToTheFourHourDefault()
+    {
+        await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
+        await connection.ExecuteAsync("INSERT OR REPLACE INTO settings (key, value) VALUES (@key, 'weekly')",
+            new { key = BankMaintenanceConfigKeys.VacuumIntervalDaysGlobal });
+        var job = new VacuumJob();
+        await Runner().RunDueAsync(connection, [job], TestContext.Current.CancellationToken);
+
+        _time.Advance(TimeSpan.FromHours(4));
+        await Runner().RunDueAsync(connection, [job], TestContext.Current.CancellationToken);
+
+        (await RunCountAsync(connection)).ShouldBe(2);
+    }
+
     /// <summary>Without configuration the cadence is four hours.</summary>
     [RetryFact]
     public async Task VacuumJob_NoConfiguredInterval_IsDueAfter4Hours_NotAfter2()
