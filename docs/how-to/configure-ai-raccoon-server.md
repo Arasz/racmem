@@ -23,7 +23,8 @@ use different banks.
 
 For a new directory, run `racmem serve` once to create the bank. For project scope, run
 `racmem --install-scope project serve`. The bare launch and the commands that go through the server do
-not create a bank in a custom directory. `encryption list` and `encryption unset` do not create one either.
+not create a bank in a custom directory. `encryption list` and `encryption unset` do not create one either. `encryption bitwarden` and
+`encryption 1password` can, because they set up a new encrypted bank.
 
 ### Launch flags
 

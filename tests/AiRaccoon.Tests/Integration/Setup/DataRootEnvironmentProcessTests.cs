@@ -34,7 +34,7 @@ public sealed class DataRootEnvironmentProcessTests
         var root = Path.Combine(parent, "from-env");
         try
         {
-            var (exit, stderr) = await RunAsync(parent, root, "project", "id", "check", "0b7c2b0e-6a8e-4f7e-9d1a-2f3c4d5e6f70");
+            var (exit, _, stderr) = await RunAsync(parent, root, "project", "id", "check", "0b7c2b0e-6a8e-4f7e-9d1a-2f3c4d5e6f70");
 
             exit.ShouldBe(ErrorCode.Bank.NoBank, stderr);
             stderr.ShouldContain(root);
@@ -57,7 +57,7 @@ public sealed class DataRootEnvironmentProcessTests
         Directory.CreateDirectory(root);
         try
         {
-            var (exit, stderr) = await RunAsync(parent, root, "encryption", verb);
+            var (exit, _, stderr) = await RunAsync(parent, root, "encryption", verb);
 
             exit.ShouldBe(ErrorCode.Bank.NoBank, stderr);
             Directory.EnumerateFileSystemEntries(root).ShouldBeEmpty();
@@ -81,9 +81,10 @@ public sealed class DataRootEnvironmentProcessTests
             await File.WriteAllTextAsync(Path.Combine(root, "memory.db.source"), """{"source":"env"}""",
                 TestContext.Current.CancellationToken);
 
-            var (exit, stderr) = await RunAsync(parent, root, "encryption", "list");
+            var (exit, stdout, stderr) = await RunAsync(parent, root, "encryption", "list");
 
             exit.ShouldBe(0, stderr);
+            stdout.ShouldContain("source: env");
         }
         finally
         {
@@ -91,7 +92,7 @@ public sealed class DataRootEnvironmentProcessTests
         }
     }
 
-    private static async Task<(int Exit, string Stderr)> RunAsync(string home, string dataRoot, params string[] verb)
+    private static async Task<(int Exit, string Stdout, string Stderr)> RunAsync(string home, string dataRoot, params string[] verb)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         var startInfo = new ProcessStartInfo(RaccoonProcess.Executable)
@@ -111,9 +112,10 @@ public sealed class DataRootEnvironmentProcessTests
         using var process = Process.Start(startInfo)!;
         try
         {
+            var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
             var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
-            return (process.ExitCode, await stderr);
+            return (process.ExitCode, await stdout, await stderr);
         }
         finally
         {
