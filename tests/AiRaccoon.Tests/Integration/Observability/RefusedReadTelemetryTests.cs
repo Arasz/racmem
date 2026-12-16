@@ -53,7 +53,7 @@ public sealed class RefusedReadTelemetryTests
             finally
             {
                 // Drained before StopAsync: the flusher's StopAsync would otherwise take what is left.
-                measurements.AddRange(buffer.DrainAll());
+                measurements.AddRange(buffer.DrainUpTo(int.MaxValue));
                 await host.StopAsync(ct);
             }
 

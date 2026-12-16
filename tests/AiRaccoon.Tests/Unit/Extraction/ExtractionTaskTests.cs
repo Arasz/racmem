@@ -1,8 +1,10 @@
-using System.Diagnostics;
 using AiRaccoon.Core.Memory;
+using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Observability;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Extraction;
 using AiRaccoon.Observability;
+using AiRaccoon.Tests.TestHelpers;
 using AiRaccoon.Tests.Unit.Observability;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
@@ -10,31 +12,55 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
+using System.Diagnostics;
 using Xunit;
 
 namespace AiRaccoon.Tests.Unit.Extraction;
 
 [Trait(TestCategories.Category, TestCategories.Unit)]
 [Trait(TestCategories.Speed, TestCategories.Fast)]
-public sealed class ExtractionHostedServiceTests
+public sealed class ExtractionTaskTests
 {
     private static readonly DateTimeOffset FixedNow = new(2026, 8, 6, 12, 0, 0, TimeSpan.Zero);
 
-    private static (FakeExtractionStore Store, FakeTimeProvider Time, ExtractionHostedService Service,
+    private static (FakeExtractionStore Store, FakeTimeProvider Time, ExtractionTask Service,
         FakePromotionQueue Queue) NewStack() =>
-        NewStack(NullLogger<ExtractionHostedService>.Instance);
+        NewStack(NullLogger<ExtractionTask>.Instance);
 
-    private static (FakeExtractionStore Store, FakeTimeProvider Time, ExtractionHostedService Service,
-        FakePromotionQueue Queue) NewStack(ILogger<ExtractionHostedService> logger,
+    private static (FakeExtractionStore Store, FakeTimeProvider Time, ExtractionTask Service,
+        FakePromotionQueue Queue) NewStack(ILogger<ExtractionTask> logger,
             IOperationTelemetry? telemetry = null)
     {
         var store = new FakeExtractionStore();
         var time = new FakeTimeProvider(FixedNow);
         var queue = new FakePromotionQueue();
-        var service = new ExtractionHostedService(store,
-            new SharedExtractionRunner(store, new SharedExtractionService(), queue, time), queue, time,
+        var service = new ExtractionTask(store,
+            new SharedExtractionRunner(store, new SharedExtractionService(), queue, time), queue,
+            TestData.NewRequestPump<ExtractionRequest>(), time, NoOpMeasurementRecorder.Instance,
             telemetry ?? TestTelemetry.None, logger);
         return (store, time, service, queue);
+    }
+
+    private static Executor Run(ExtractionTask task, ICadenceTrigger trigger) =>
+        new(new ExecutorLanes([], [task.CreateTopic()]), [trigger], TestTelemetry.None, NullLogger<Executor>.Instance);
+
+    private static Executor Run(ExtractionTask task) => Run(task, task.CreateTrigger());
+
+    private static async Task WaitingAsync(CadenceTrigger<ExtractionRequest> trigger, int target) =>
+        (await trigger.Waits.WaitAsync(target, TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken))
+        .ShouldBeTrue();
+
+    [Fact]
+    public async Task RunAsync_AFailedPass_IsLoggedOnce_AndNotThrown()
+    {
+        var logger = new FakeLogger<ExtractionTask>();
+        var (store, _, service, _) = NewStack(logger);
+        store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
+        store.ProjectListError = new InvalidOperationException("disk gone");
+
+        await service.RunAsync(TestContext.Current.CancellationToken);
+
+        logger.Collector.GetSnapshot().Count(r => r.Id.Id == 505).ShouldBe(1);
     }
 
     /// <summary>Polls until the loop has done the thing, instead of betting a fixed sleep against machine load.</summary>
@@ -142,15 +168,15 @@ public sealed class ExtractionHostedServiceTests
         queue.LastLimit.ShouldBe(SharedExtractionService.DefaultCandidateLimit);
     }
 
-    private static (FakeExtractionStore Store, FakeTimeProvider Time, ExtractionHostedService Service,
-        FakePromotionQueue Queue, SpyRunner Runner) NewStackWithSpy(ILogger<ExtractionHostedService>? logger = null)
+    private static (FakeExtractionStore Store, FakeTimeProvider Time, ExtractionTask Service,
+        FakePromotionQueue Queue, SpyRunner Runner) NewStackWithSpy(ILogger<ExtractionTask>? logger = null)
     {
         var store = new FakeExtractionStore();
         var time = new FakeTimeProvider(FixedNow);
         var queue = new FakePromotionQueue();
         var runner = new SpyRunner(new SharedExtractionRunner(store, new SharedExtractionService(), queue, time));
-        var service = new ExtractionHostedService(store, runner, queue, time,
-            TestTelemetry.None, logger ?? NullLogger<ExtractionHostedService>.Instance);
+        var service = new ExtractionTask(store, runner, queue, TestData.NewRequestPump<ExtractionRequest>(), time,
+            NoOpMeasurementRecorder.Instance, TestTelemetry.None, logger ?? NullLogger<ExtractionTask>.Instance);
         return (store, time, service, queue, runner);
     }
 
@@ -274,7 +300,7 @@ public sealed class ExtractionHostedServiceTests
         store.IntervalReadError = new InvalidOperationException("db busy");
 
         using var cts = new CancellationTokenSource();
-        var run = service.StartAsync(cts.Token);
+        var run = Run(service).StartAsync(cts.Token);
 
         // ExecuteAsync must fall back to the default interval and keep looping,
         // not fault (BackgroundService StopHost would kill the whole server).
@@ -290,22 +316,26 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task ExecuteAsync_PollLoop_RespectsInterval_AndStopsOnCancellation()
     {
-        var (store, time, service, queue) = NewStack();
+        var turns = new TurnTelemetry(ExtractionTask.OperationName);
+        var (store, time, service, queue) = NewStack(NullLogger<ExtractionTask>.Instance, turns);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
         store.Settings[ExtractionConfigKeys.ModeGlobal] = "promote";
         store.Candidates["acme"] = [Row("h1", null, "organic fact about beta")];
 
         using var cts = new CancellationTokenSource();
-        var run = service.StartAsync(cts.Token);
+        var trigger = (CadenceTrigger<ExtractionRequest>)service.CreateTrigger();
+        using var executor = Run(service, trigger);
+        var run = executor.StartAsync(cts.Token);
 
-        // The first advance may land before the timer exists; re-advance until a pass runs.
-        await AdvanceUntilAsync(time, TimeSpan.FromMinutes(30), () => queue.PromoteCalls.Count > 0,
-            TestContext.Current.CancellationToken);
+        // Each advance waits for the trigger's timer, so none of them is lost.
+        await WaitingAsync(trigger, 1);
+        time.Advance(TimeSpan.FromMinutes(30));
+        (await turns.Turns.WaitAsync(1, TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken)).ShouldBeTrue();
+        await WaitingAsync(trigger, 2);
         queue.PromoteCalls.Count.ShouldBe(2); // 2 projects, one pass
 
-        // The timer is demonstrably live now, so one advance is one tick.
         time.Advance(TimeSpan.FromMinutes(30));
-        await WaitUntilAsync(() => queue.PromoteCalls.Count >= 4, TestContext.Current.CancellationToken);
+        (await turns.Turns.WaitAsync(2, TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken)).ShouldBeTrue();
         // Second pass proves the loop iterates.
         queue.PromoteCalls.Count.ShouldBe(4);
 
@@ -316,7 +346,7 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task RunOnce_Cancelled_PropagatesOperationCanceled_WithoutProjectFailedLog()
     {
-        var logger = new FakeLogger<ExtractionHostedService>();
+        var logger = new FakeLogger<ExtractionTask>();
         var (store, _, service, queue) = NewStack(logger);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
         store.Settings[ExtractionConfigKeys.ModeGlobal] = "promote";
@@ -335,7 +365,7 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task RunOnce_UncancelledOce_IsTolerated_OthersStillProcessed()
     {
-        var logger = new FakeLogger<ExtractionHostedService>();
+        var logger = new FakeLogger<ExtractionTask>();
         var (store, _, service, queue) = NewStack(logger);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
         store.Settings[ExtractionConfigKeys.ModeGlobal] = "promote";
@@ -360,8 +390,8 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task RunOnce_ProjectBusy_LogsOneConciseLine_WithoutAStackTrace()
     {
-        using var probe = new BackgroundTelemetryProbe(ExtractionHostedService.OperationName);
-        var logger = new FakeLogger<ExtractionHostedService>();
+        using var probe = new BackgroundTelemetryProbe(ExtractionTask.OperationName);
+        var logger = new FakeLogger<ExtractionTask>();
         var (store, _, service, queue) = NewStack(logger, probe.Telemetry);
         store.Projects.Clear();
         store.Projects.Add("acme"); // a single project keeps the assertions unambiguous
@@ -383,13 +413,13 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task ExecuteAsync_PassBusy_LogsOneConciseLine_WithoutAStackTrace()
     {
-        var logger = new FakeLogger<ExtractionHostedService>();
+        var logger = new FakeLogger<ExtractionTask>();
         var (store, time, service, _) = NewStack(logger);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
         store.ProjectListError = new SqliteException("database is locked", 5);
 
         using var cts = new CancellationTokenSource();
-        var run = service.StartAsync(cts.Token);
+        var run = Run(service).StartAsync(cts.Token);
 
         await AdvanceUntilAsync(time, TimeSpan.FromMinutes(30),
             () => logger.Collector.GetSnapshot().Any(r => r.Id.Id == 498),
@@ -408,15 +438,15 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task ExecuteAsync_IntervalReadBusy_LogsOneConciseLine_WithoutAStackTrace()
     {
-        var logger = new FakeLogger<ExtractionHostedService>();
+        var logger = new FakeLogger<ExtractionTask>();
         var (store, time, service, _) = NewStack(logger);
         store.IntervalReadError = new SqliteException("database is locked", 5);
 
         using var cts = new CancellationTokenSource();
-        var run = service.StartAsync(cts.Token);
+        var run = Run(service).StartAsync(cts.Token);
 
-        await AdvanceUntilAsync(time, TimeSpan.FromMinutes(30),
-            () => logger.Collector.GetSnapshot().Any(r => r.Id.Id == 497),
+        // The read at start is enough; a turn would read again and log a second line.
+        await WaitUntilAsync(() => logger.Collector.GetSnapshot().Any(r => r.Id.Id == 497),
             TestContext.Current.CancellationToken);
 
         run.IsFaulted.ShouldBeFalse();
@@ -435,7 +465,7 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task RunOnce_ProposeMode_LogsPassSummaryOnly_NoPerCandidateDetails()
     {
-        var logger = new FakeLogger<ExtractionHostedService>();
+        var logger = new FakeLogger<ExtractionTask>();
         var (store, _, service, _) = NewStack(logger);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
         store.Candidates["acme"] =
@@ -476,7 +506,7 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task RunOnce_LogsTheRunSummary_AtInformation()
     {
-        var logger = new FakeLogger<ExtractionHostedService>();
+        var logger = new FakeLogger<ExtractionTask>();
         var (store, _, service, queue) = NewStack(logger);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
         store.Settings[ExtractionConfigKeys.ModeGlobal] = "promote";
@@ -494,7 +524,7 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task RunOnce_PromoteMode_WithFailures_LogsOneWarningSummary()
     {
-        var logger = new FakeLogger<ExtractionHostedService>();
+        var logger = new FakeLogger<ExtractionTask>();
         var (store, _, service, queue) = NewStack(logger);
         store.Projects.Clear();
         store.Projects.Add("acme"); // a single project keeps the per-pass log assertions unambiguous
@@ -519,7 +549,7 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task RunOnce_PromoteMode_LogsCountsOnly_NoCandidateDetails()
     {
-        var logger = new FakeLogger<ExtractionHostedService>();
+        var logger = new FakeLogger<ExtractionTask>();
         var (store, _, service, _) = NewStack(logger);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
         store.Settings[ExtractionConfigKeys.ModeGlobal] = "promote";
@@ -534,8 +564,8 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task RunOnce_EmitsASpanAndADurationForThePass()
     {
-        using var probe = new BackgroundTelemetryProbe(ExtractionHostedService.OperationName);
-        var (store, _, service, _) = NewStack(NullLogger<ExtractionHostedService>.Instance, probe.Telemetry);
+        using var probe = new BackgroundTelemetryProbe(ExtractionTask.OperationName);
+        var (store, _, service, _) = NewStack(NullLogger<ExtractionTask>.Instance, probe.Telemetry);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
 
         await service.RunOnceAsync(TestContext.Current.CancellationToken);
@@ -549,8 +579,8 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task RunOnce_WhenThePassThrows_RecordsTheFailure()
     {
-        using var probe = new BackgroundTelemetryProbe(ExtractionHostedService.OperationName);
-        var (store, _, service, _) = NewStack(NullLogger<ExtractionHostedService>.Instance, probe.Telemetry);
+        using var probe = new BackgroundTelemetryProbe(ExtractionTask.OperationName);
+        var (store, _, service, _) = NewStack(NullLogger<ExtractionTask>.Instance, probe.Telemetry);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
         store.ProjectListError = new InvalidOperationException("zephyrone");
 
@@ -567,8 +597,8 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task RunOnce_AllProjectsThrow_ResultIsNotSuccess()
     {
-        using var probe = new BackgroundTelemetryProbe(ExtractionHostedService.OperationName);
-        var (store, _, service, queue) = NewStack(NullLogger<ExtractionHostedService>.Instance, probe.Telemetry);
+        using var probe = new BackgroundTelemetryProbe(ExtractionTask.OperationName);
+        var (store, _, service, queue) = NewStack(NullLogger<ExtractionTask>.Instance, probe.Telemetry);
         store.Projects.Clear();
         store.Projects.AddRange(["acme", "beta", "gamma"]);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
@@ -586,8 +616,8 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task RunOnce_OneOfThreeThrows_OthersStillProcessed_AndTheFailureIsVisible()
     {
-        using var probe = new BackgroundTelemetryProbe(ExtractionHostedService.OperationName);
-        var (store, _, service, _) = NewStack(NullLogger<ExtractionHostedService>.Instance, probe.Telemetry);
+        using var probe = new BackgroundTelemetryProbe(ExtractionTask.OperationName);
+        var (store, _, service, _) = NewStack(NullLogger<ExtractionTask>.Instance, probe.Telemetry);
         store.Projects.Clear();
         store.Projects.AddRange(["acme", "beta", "gamma"]);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
@@ -607,8 +637,8 @@ public sealed class ExtractionHostedServiceTests
     [Fact]
     public async Task RunOnce_CleanPass_StillRecordsSuccess()
     {
-        using var probe = new BackgroundTelemetryProbe(ExtractionHostedService.OperationName);
-        var (store, _, service, _) = NewStack(NullLogger<ExtractionHostedService>.Instance, probe.Telemetry);
+        using var probe = new BackgroundTelemetryProbe(ExtractionTask.OperationName);
+        var (store, _, service, _) = NewStack(NullLogger<ExtractionTask>.Instance, probe.Telemetry);
         store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
         store.Candidates["acme"] = [Row("h1", null, "organic fact about beta")];
 

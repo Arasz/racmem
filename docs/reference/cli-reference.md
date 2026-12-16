@@ -245,7 +245,7 @@ the pre-write noise filter.
 | Command | Purpose |
 |---|---|
 | `settings maintenance store interval {minutes}` | WAL checkpoint interval, default `60` |
-| `settings maintenance store vacuum-interval {days}` | VACUUM + ANALYZE interval, default `7` |
+| `settings maintenance store vacuum-interval {days}` | VACUUM + ANALYZE interval in days; every 4 hours when unset |
 | `settings maintenance store embed-rows-per-run {n}` | Embed drain rows per signal, both corpora, default `128`, range `64`–`4096`. Writes `maintenance.embed-rows-per-run.global`; [how-to](../how-to/change-the-embed-rows-per-run.md) |
 | `settings maintenance store list` | Checkpoint interval, vacuum interval and embed rows per run |
 | `settings maintenance memory enable {true\|false}` | Background shared-extraction service, disabled by default |

@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Extraction;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Observability;
 using AiRaccoon.Tests.TestHelpers;
 using AiRaccoon.Tests.Unit.Observability;
@@ -22,6 +24,8 @@ namespace AiRaccoon.Tests.Unit.Setup.Serve;
 [Trait(TestCategories.Speed, TestCategories.Fast)]
 public sealed class IdleWatchdogTests
 {
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
+
     private static readonly DateTimeOffset FixedNow = new(2026, 8, 6, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
@@ -44,7 +48,7 @@ public sealed class IdleWatchdogTests
         lifetime.StopCalls.ShouldBe(0);
 
         await cts.CancelAsync();
-        await run;
+        await run.WaitAsync(Patience, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -68,7 +72,7 @@ public sealed class IdleWatchdogTests
         await WaitUntilAsync(() => lifetime.StopCalls == 1, "the first tick strictly past the deadline");
 
         await cts.CancelAsync();
-        await run;
+        await run.WaitAsync(Patience, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -100,7 +104,7 @@ public sealed class IdleWatchdogTests
         await WaitUntilAsync(() => lifetime.StopCalls == 1, "the 2.5s tick to fire past the deadline");
 
         await cts.CancelAsync();
-        await run;
+        await run.WaitAsync(Patience, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -126,7 +130,7 @@ public sealed class IdleWatchdogTests
         await WaitUntilAsync(() => lifetime.StopCalls == 1, "a tick past the reset deadline");
 
         await cts.CancelAsync();
-        await run;
+        await run.WaitAsync(Patience, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -142,13 +146,16 @@ public sealed class IdleWatchdogTests
         var ticks = new TickCounter();
         using var watchdog = new IdleWatchdog(lifetime, ticks,
             TimeSpan.FromMinutes(4), time, NullLogger<IdleWatchdog>.Instance);
-        using var extraction = new ExtractionHostedService(store,
+        var extraction = new ExtractionTask(store,
             new SharedExtractionRunner(store, new SharedExtractionService(), new FakePromotionQueue(), time),
-            new FakePromotionQueue(), time, TestTelemetry.None, NullLogger<ExtractionHostedService>.Instance);
+            new FakePromotionQueue(), TestData.NewRequestPump<ExtractionRequest>(), time, NoOpMeasurementRecorder.Instance,
+            TestTelemetry.None, NullLogger<ExtractionTask>.Instance);
+        using var executor = new Executor(new ExecutorLanes([], [extraction.CreateTopic()]),
+            [extraction.CreateTrigger()], TestTelemetry.None, NullLogger<Executor>.Instance);
 
         using var cts = new CancellationTokenSource();
         var watchdogRun = watchdog.StartAsync(cts.Token);
-        var extractionRun = extraction.StartAsync(cts.Token);
+        var extractionRun = executor.StartAsync(cts.Token);
         // BOTH services register a timer against this clock, and an advance before either exists is
         // lost, not merely late — the same race, twice (docs/adr/0062).
         await WaitUntilAsync(() => time.TimersCreated >= 2,
@@ -166,8 +173,8 @@ public sealed class IdleWatchdogTests
         await WaitUntilAsync(() => lifetime.StopCalls == 1, "the first tick past the deadline");
 
         await cts.CancelAsync();
-        await watchdogRun;
-        await extractionRun;
+        await watchdogRun.WaitAsync(Patience, TestContext.Current.CancellationToken);
+        await extractionRun.WaitAsync(Patience, TestContext.Current.CancellationToken);
     }
 
     [Fact]

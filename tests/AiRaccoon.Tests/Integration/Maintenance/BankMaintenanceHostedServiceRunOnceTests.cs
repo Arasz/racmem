@@ -1,10 +1,14 @@
 using System.Diagnostics;
 using AiRaccoon.Core.Memory.Filtering;
 using AiRaccoon.Infrastructure.Maintenance;
+using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Infrastructure.Sqlite;
 using AiRaccoon.Observability;
+using AiRaccoon.Setup;
 using AiRaccoon.Tests.Unit.Observability;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Testing;
@@ -39,8 +43,8 @@ public sealed class BankMaintenanceHostedServiceRunOnceTests : IDisposable
         _factory = new SqliteConnectionFactory(options, NullKeyProvider.Resolver(options));
         _time = new FakeTimeProvider(FixedNow);
         _logger = new FakeLogger<BankMaintenanceHostedService>();
-        _service = new BankMaintenanceHostedService(_factory, _time, _probe.Telemetry, _logger, NoOpNoiseEntryStore.Instance,
-            new SqlitePromotionQueueStore(_factory, _time), new SqliteSearchQualityService(_factory, NullLogger<SqliteSearchQualityService>.Instance, TimeProvider.System));
+        _service = new BankMaintenanceHostedService(_factory,
+            new WalCheckpointJob(new FakeLogger<WalCheckpointJob>(_logger.Collector)), _probe.Telemetry, _logger);
     }
 
     private string WalPath => Path.Combine(_dataRoot, "memory.db-wal");
@@ -100,6 +104,23 @@ public sealed class BankMaintenanceHostedServiceRunOnceTests : IDisposable
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_stat1'";
         return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
+    }
+
+    [RetryFact]
+    public async Task BankMaintenance_RunsNoJobs()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.RegisterMemoryServices(new InfrastructureOptions { DataRoot = _dataRoot, Scope = InstallScope.User });
+        await using var provider = services.BuildServiceProvider();
+        var service = provider.GetServices<IHostedService>().OfType<BankMaintenanceHostedService>().Single();
+
+        await service.RunOnceAsync(TestContext.Current.CancellationToken);
+
+        await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT count(*) FROM maintenance_jobs";
+        Convert.ToInt64(await command.ExecuteScalarAsync(TestContext.Current.CancellationToken)).ShouldBe(0);
     }
 
     [RetryFact]
@@ -172,9 +193,8 @@ public sealed class BankMaintenanceHostedServiceRunOnceTests : IDisposable
         var options = TestData.CreateInfrastructureOptions(brokenRoot);
         using var probe = new BackgroundTelemetryProbe(BankMaintenanceHostedService.OperationName);
         var service = new BankMaintenanceHostedService(
-            new SqliteConnectionFactory(options, NullKeyProvider.Resolver(options)), _time, probe.Telemetry,
-            _logger, NoOpNoiseEntryStore.Instance,
-            new SqlitePromotionQueueStore(_factory, _time), new SqliteSearchQualityService(_factory, NullLogger<SqliteSearchQualityService>.Instance, TimeProvider.System));
+            new SqliteConnectionFactory(options, NullKeyProvider.Resolver(options)),
+            new WalCheckpointJob(NullLogger<WalCheckpointJob>.Instance), probe.Telemetry, _logger);
 
         var thrown = await Should.ThrowAsync<Exception>(() => service.RunOnceAsync(TestContext.Current.CancellationToken));
 

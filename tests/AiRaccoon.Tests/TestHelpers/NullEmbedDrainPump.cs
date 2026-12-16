@@ -19,11 +19,15 @@ public sealed class NullEmbedDrainPump : IEventPump<EmbedDrainRequest>
 
     public long CoalescedCount => 0;
 
+    public bool Coalesces => true;
+
     public bool TryEnqueue(EmbedDrainRequest item) => false;
 
     public IReadOnlyList<EmbedDrainRequest> DrainUpTo(int budget) => [];
 
     public Task WaitForItemAsync(CancellationToken cancellationToken) => Task.Delay(Timeout.Infinite, cancellationToken);
+
+    public bool IsQueued(EmbedDrainRequest item) => false;
 
     public void ApplyCapacity(int capacity)
     {

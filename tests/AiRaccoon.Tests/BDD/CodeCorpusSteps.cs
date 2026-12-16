@@ -766,7 +766,7 @@ public sealed class CodeCorpusSteps(ScenarioContext scenarioContext)
     }
 
     /// <summary>
-    ///     WP11-B2: RunAsync now only signals the embed topic — draining is EmbedDrainService's own
+    ///     WP11-B2: RunAsync now only signals the embed topic — draining is EmbedDrainTurn's own
     ///     job. This step still describes the user-observable outcome ("the maintenance job runs"
     ///     and rows end up re-embedded), so it drains the signal it just queued the same way the
     ///     real consumer would, rather than embedding inline itself.

@@ -1,3 +1,4 @@
+using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Metrics;
 using AiRaccoon.Tests.TestHelpers;
@@ -30,6 +31,7 @@ public sealed class MetricsFlusherTelemetryTests
     private static MetricsFlusher CreateFlusher(IMeasurementBuffer buffer, IMetricsStore store,
         AiRaccoon.Core.Observability.IOperationTelemetry telemetry) =>
         new(buffer, store, new InMemorySettings(), new FakeTimeProvider(FixedNow), telemetry,
+            new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
             NullLogger<MetricsFlusher>.Instance);
 
     private sealed class FakeMetricsStore : IMetricsStore

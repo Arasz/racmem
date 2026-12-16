@@ -17,6 +17,64 @@ public sealed class EventPumpTests
     private sealed record Item(int Value);
 
     [Fact]
+    public void IsQueued_IsTrueOnlyWhileAnItemWaits()
+    {
+        var pump = new EventPump<string>(new PumpTopic(8, 8, true));
+        pump.IsQueued("a").ShouldBeFalse();
+        pump.TryEnqueue("a");
+        pump.IsQueued("a").ShouldBeTrue();
+        pump.DrainUpTo(1);
+        pump.IsQueued("a").ShouldBeFalse();
+
+        var full = new EventPump<string>(new PumpTopic(1, 1, true));
+        full.TryEnqueue("a");
+        full.TryEnqueue("b").ShouldBeFalse();
+        full.IsQueued("b").ShouldBeFalse();
+
+        var every = new EventPump<string>(new PumpTopic(8, 8, false));
+        every.TryEnqueue("a");
+        every.IsQueued("a").ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task IsQueued_NeverSeesAKeyThatARefusedEnqueueClaimed()
+    {
+        const int attempts = 200_000;
+        var pump = new EventPump<string>(new PumpTopic(1, 1, true));
+        pump.TryEnqueue("x");
+        using var start = new Barrier(2);
+        var done = false;
+        var seen = 0;
+
+        var observer = Task.Run(() =>
+        {
+            start.SignalAndWait(TestContext.Current.CancellationToken);
+            while (!Volatile.Read(ref done))
+            {
+                if (pump.IsQueued("a"))
+                {
+                    seen++;
+                }
+            }
+        }, TestContext.Current.CancellationToken);
+        var producer = Task.Run(() =>
+        {
+            start.SignalAndWait(TestContext.Current.CancellationToken);
+            for (var i = 0; i < attempts; i++)
+            {
+                pump.TryEnqueue("a");
+            }
+
+            Volatile.Write(ref done, true);
+        }, TestContext.Current.CancellationToken);
+        await Task.WhenAll(producer, observer);
+
+        seen.ShouldBe(0);
+        pump.CoalescedCount.ShouldBe(0);
+        pump.DroppedCount.ShouldBe(attempts);
+    }
+
+    [Fact]
     public void TryEnqueue_BeyondCapacity_ReturnsFalseAndCountsTheDrop()
     {
         var pump = new EventPump<Item>(new PumpTopic(Ceiling: 10, Capacity: 2, Coalesce: false));

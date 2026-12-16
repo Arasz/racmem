@@ -1,5 +1,6 @@
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Infrastructure.Extraction;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Setup;
 using Microsoft.Extensions.DependencyInjection;
@@ -34,6 +35,8 @@ public sealed class ExtractionDependenciesSmokeTests : IDisposable
         using var provider = services.BuildServiceProvider();
 
         provider.GetRequiredService<SharedExtractionService>().ShouldNotBeNull();
-        provider.GetServices<IHostedService>().OfType<ExtractionHostedService>().ShouldHaveSingleItem();
+        provider.GetRequiredService<ExecutorLanes>().Other.Where(t => t.RequestType == typeof(ExtractionRequest))
+            .ShouldHaveSingleItem();
+        provider.GetServices<ICadenceTrigger>().OfType<CadenceTrigger<ExtractionRequest>>().ShouldHaveSingleItem();
     }
 }

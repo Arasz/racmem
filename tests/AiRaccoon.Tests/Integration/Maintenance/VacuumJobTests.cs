@@ -8,6 +8,7 @@ using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Xunit;
 using xRetry.v3;
+using AiRaccoon.Tests.TestHelpers;
 
 namespace AiRaccoon.Tests.Integration.Maintenance;
 
@@ -75,7 +76,7 @@ public sealed class VacuumJobTests : IDisposable
         stat.ShouldBe(1);
     }
 
-    /// <summary>An explicitly configured interval still wins; only the DEFAULT moved 7 days → 2 hours.</summary>
+    /// <summary>An explicitly configured interval still wins; it replaces the four-hour default.</summary>
     [RetryFact]
     public async Task AConfiguredIntervalInDays_IsHonoured()
     {
@@ -87,19 +88,34 @@ public sealed class VacuumJobTests : IDisposable
 
         // Asserted on the ledger rather than on freelist_count: page accounting depends on when the
         // WAL checkpoints, which is not what this test is about. run_count says whether it ran.
-        _time.Advance(TimeSpan.FromHours(3));
+        _time.Advance(TimeSpan.FromHours(5));
         await Runner().RunDueAsync(connection, [job], TestContext.Current.CancellationToken);
         (await RunCountAsync(connection)).ShouldBe(1,
-            "three hours is past the two-hour DEFAULT but inside the configured one day");
+            "five hours is past the four-hour DEFAULT but inside the configured one day");
 
         _time.Advance(TimeSpan.FromDays(1));
         await Runner().RunDueAsync(connection, [job], TestContext.Current.CancellationToken);
         (await RunCountAsync(connection)).ShouldBe(2);
     }
 
-    /// <summary>Without configuration the cadence is two hours, not the old seven days.</summary>
     [RetryFact]
-    public async Task TheDefaultCadence_IsTwoHours()
+    public async Task AnUnparsableInterval_FallsBackToTheFourHourDefault()
+    {
+        await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
+        await connection.ExecuteAsync("INSERT OR REPLACE INTO settings (key, value) VALUES (@key, 'weekly')",
+            new { key = BankMaintenanceConfigKeys.VacuumIntervalDaysGlobal });
+        var job = new VacuumJob();
+        await Runner().RunDueAsync(connection, [job], TestContext.Current.CancellationToken);
+
+        _time.Advance(TimeSpan.FromHours(4));
+        await Runner().RunDueAsync(connection, [job], TestContext.Current.CancellationToken);
+
+        (await RunCountAsync(connection)).ShouldBe(2);
+    }
+
+    /// <summary>Without configuration the cadence is four hours.</summary>
+    [RetryFact]
+    public async Task VacuumJob_NoConfiguredInterval_IsDueAfter4Hours_NotAfter2()
     {
         await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
         var job = new VacuumJob();
@@ -108,8 +124,11 @@ public sealed class VacuumJobTests : IDisposable
 
         _time.Advance(TimeSpan.FromHours(2));
         await Runner().RunDueAsync(connection, [job], TestContext.Current.CancellationToken);
+        (await RunCountAsync(connection)).ShouldBe(1, "two hours was the old default");
 
-        (await RunCountAsync(connection)).ShouldBe(2, "two hours must be enough; seven days was the old default");
+        _time.Advance(TimeSpan.FromHours(2));
+        await Runner().RunDueAsync(connection, [job], TestContext.Current.CancellationToken);
+        (await RunCountAsync(connection)).ShouldBe(2);
     }
 
     private MaintenanceJobRunner Runner() => new(_time, new NoOpMeasurementRecorder(), NullLogger<MaintenanceJobRunner>.Instance);

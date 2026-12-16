@@ -122,7 +122,7 @@ public sealed class CodeEmbedderTests : IAsyncLifetime
 
         var processed = await embedder.EmbedPendingBatchAsync(connection, 32, TestContext.Current.CancellationToken);
 
-        processed.ShouldBe(0);
+        processed.Embedded.ShouldBe(0);
         var state = await connection.ExecuteScalarAsync<string>(
             "SELECT embed_state FROM code_entries WHERE id = 1");
         state.ShouldBe("pending");
@@ -140,7 +140,7 @@ public sealed class CodeEmbedderTests : IAsyncLifetime
 
         var processed = await embedder.EmbedPendingBatchAsync(connection, 32, TestContext.Current.CancellationToken);
 
-        processed.ShouldBe(2);
+        processed.Embedded.ShouldBe(2);
         var states = await connection.QueryAsync<string>("SELECT embed_state FROM code_entries ORDER BY id");
         states.ShouldAllBe(s => s == "embedded");
         var vecCount = await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM vec_code");
@@ -172,14 +172,14 @@ public sealed class CodeEmbedderTests : IAsyncLifetime
 
         var processed = await embedder.EmbedPendingBatchAsync(connection, 32, TestContext.Current.CancellationToken);
 
-        processed.ShouldBe(0, "MarkCodeEmbedded's engine guard must block the stale-engine write");
+        processed.Embedded.ShouldBe(0, "MarkCodeEmbedded's engine guard must block the stale-engine write");
         var state = await connection.ExecuteScalarAsync<string>("SELECT embed_state FROM code_entries WHERE id = 1");
         state.ShouldBe("pending", "the row must stay pending, never embedded under a previous engine's vector");
 
         fake.OnGenerateAsync = null;
         var reprocessed = await embedder.EmbedPendingBatchAsync(connection, 32, TestContext.Current.CancellationToken);
 
-        reprocessed.ShouldBe(1, "the next drain re-embeds the row under the now-current engine");
+        reprocessed.Embedded.ShouldBe(1, "the next drain re-embeds the row under the now-current engine");
         var finalState = await connection.ExecuteScalarAsync<string>("SELECT embed_state FROM code_entries WHERE id = 1");
         finalState.ShouldBe("embedded");
     }
@@ -205,7 +205,7 @@ public sealed class CodeEmbedderTests : IAsyncLifetime
 
         var processed = await embedder.EmbedPendingBatchAsync(connection, 32, TestContext.Current.CancellationToken);
 
-        processed.ShouldBe(2, "the two healthy rows must still embed despite row 2 poisoning the batch call");
+        processed.Embedded.ShouldBe(2, "the two healthy rows must still embed despite row 2 poisoning the batch call");
         (await ReadEmbedStateAsync(connection, 1)).ShouldBe("embedded");
         (await ReadEmbedStateAsync(connection, 2)).ShouldBe("pending", "the poison row stays pending, not lost");
         (await ReadEmbedStateAsync(connection, 3)).ShouldBe("embedded");

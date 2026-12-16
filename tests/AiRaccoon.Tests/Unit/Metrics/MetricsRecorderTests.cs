@@ -51,7 +51,7 @@ public sealed class MetricsRecorderTests
 
         public bool TryEnqueue(Measurement measurement) => throw new InvalidOperationException("writer boom");
 
-        public IReadOnlyList<Measurement> DrainAll() => [];
+        public IReadOnlyList<Measurement> DrainUpTo(int budget) => [];
 
         public void ApplyCapacity(int capacity)
         {

@@ -39,13 +39,13 @@ public sealed class EmbedDrainMetricsTests : IDisposable
 
     public void Dispose() => TestData.DeleteTempRoot(_dataRoot);
 
-    private EmbedDrainService NewService(IEventPump<EmbedDrainRequest> pump, RecordingMeasurementRecorder measurements,
+    private EmbedDrainTurn NewService(IEventPump<EmbedDrainRequest> pump, RecordingMeasurementRecorder measurements,
         IEntryEmbedder? entry = null, ICodeEmbedder? code = null, IOperationTelemetry? telemetry = null,
-        ILogger<EmbedDrainService>? logger = null) =>
+        ILogger<EmbedDrainTurn>? logger = null) =>
         new(pump, _factory, entry ?? new StubEntryEmbedder(), code ?? new StubCodeEmbedder(),
             new SqliteSettingsStore(_factory), new EmbedDrainReporter(measurements, _timeProvider), _timeProvider,
             telemetry ?? TestTelemetry.None,
-            logger ?? NullLogger<EmbedDrainService>.Instance);
+            logger ?? NullLogger<EmbedDrainTurn>.Instance);
 
     [RetryFact]
     public async Task OneFullPass_RecordsDrainRowsAndDurationForTheCorpus()
@@ -79,7 +79,7 @@ public sealed class EmbedDrainMetricsTests : IDisposable
     [RetryFact]
     public async Task OneFullPass_ExportsTheDrainedRowCountOnTheBackgroundRowsHistogram()
     {
-        using var probe = new BackgroundTelemetryProbe(EmbedDrainService.OperationName);
+        using var probe = new BackgroundTelemetryProbe(EmbedDrainTurn.OperationName);
         var pump = TestData.NewEmbedDrainPump();
         var measurements = new RecordingMeasurementRecorder();
         var entry = new StubEntryEmbedder { RowsToReturn = 5 };
@@ -123,14 +123,14 @@ public sealed class EmbedDrainMetricsTests : IDisposable
         var entry = new StubEntryEmbedder { RowsToReturn = 5 };
         var provider = new FakeLoggerProvider();
         var factory = LoggerFactory.Create(builder => builder.AddProvider(provider));
-        var service = NewService(pump, measurements, entry: entry, logger: factory.CreateLogger<EmbedDrainService>());
+        var service = NewService(pump, measurements, entry: entry, logger: factory.CreateLogger<EmbedDrainTurn>());
 
         try
         {
             await service.DrainOnceAsync(new EmbedDrainRequest(EmbedCorpus.Memory), TestContext.Current.CancellationToken);
 
             provider.Collector.GetSnapshot().Single(r => r.Id.Id == 1003)
-                .Category.ShouldBe("AiRaccoon.Infrastructure.Embedding.EmbedDrainService",
+                .Category.ShouldBe("AiRaccoon.Infrastructure.Embedding.EmbedDrainTurn",
                     "the reporter must take the CALLER's ILogger, not its own");
         }
         finally
@@ -143,8 +143,8 @@ public sealed class EmbedDrainMetricsTests : IDisposable
     {
         public int RowsToReturn { get; set; }
 
-        public Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
-            CancellationToken cancellationToken) => Task.FromResult(RowsToReturn);
+        public Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
+            CancellationToken cancellationToken) => Task.FromResult(new EmbedBatch(RowsToReturn, RowsToReturn));
 
         public Task<EmbeddingConfig> StartMigrationAsync(SqliteConnection connection, string provider, string? model,
             string? baseUrl, DateTimeOffset now, CancellationToken cancellationToken) =>
@@ -175,8 +175,8 @@ public sealed class EmbedDrainMetricsTests : IDisposable
     {
         public int RowsToReturn { get; set; }
 
-        public Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
-            CancellationToken cancellationToken) => Task.FromResult(RowsToReturn);
+        public Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
+            CancellationToken cancellationToken) => Task.FromResult(new EmbedBatch(RowsToReturn, RowsToReturn));
 
         public Task<QueryVector> EmbedQueryAsync(SqliteConnection connection, string query,
             CancellationToken cancellationToken) => throw new NotSupportedException();

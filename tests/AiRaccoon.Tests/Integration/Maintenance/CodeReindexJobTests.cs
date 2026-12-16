@@ -73,7 +73,7 @@ public sealed class CodeReindexJobTests : IAsyncLifetime
     }
 
     /// <summary>E9: RunAsync signals the embed topic's code item instead of embedding — the actual
-    /// pending-&gt;embedded transition is EmbedDrainService's own (EmbedDrainServiceTests).</summary>
+    /// pending-&gt;embedded transition is EmbedDrainTurn's own (EmbedDrainServiceTests).</summary>
     [RetryFact]
     public async Task RunAsync_EnqueuesTheCodeItem()
     {
@@ -96,7 +96,7 @@ public sealed class CodeReindexJobTests : IAsyncLifetime
 
     /// <summary>
     ///     WP11-B2: RunAsync itself no longer drains — this pins the ordering end to end with the
-    ///     real <see cref="EmbedDrainService" /> consumer standing in for "the next poll".
+    ///     real <see cref="EmbedDrainTurn" /> consumer standing in for "the next poll".
     /// </summary>
     [RetryFact]
     public async Task ActivateThenDrain_OrderingIsPinned_RowsStayPendingUntilTheNextPollRunsTheJob()
@@ -122,11 +122,11 @@ public sealed class CodeReindexJobTests : IAsyncLifetime
         var stateAfterSignal = await connection.ExecuteScalarAsync<string>("SELECT embed_state FROM code_entries WHERE id = 1");
         stateAfterSignal.ShouldBe("pending", "RunAsync only signals — it must not drain itself");
 
-        var drainService = new EmbedDrainService(pump, _factory, TestData.CreateEntryEmbedder(new CountingEmbeddingService(),
+        var drainService = new EmbedDrainTurn(pump, _factory, TestData.CreateEntryEmbedder(new CountingEmbeddingService(),
             Substitute.For<IModelMigrationLease>(), TimeProvider.System, new VecDimensionReconciler()), embedder,
             new SqliteSettingsStore(_factory), new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System),
             TimeProvider.System,
-            TestTelemetry.None, NullLogger<EmbedDrainService>.Instance);
+            TestTelemetry.None, NullLogger<EmbedDrainTurn>.Instance);
         var request = pump.DrainUpTo(1).ShouldHaveSingleItem();
         await drainService.DrainOnceAsync(request, TestContext.Current.CancellationToken);
 

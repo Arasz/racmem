@@ -22,6 +22,7 @@ using AiRaccoon.Infrastructure.Embedding;
 using AiRaccoon.Infrastructure.Embedding.Download;
 using AiRaccoon.Infrastructure.Embedding.Manifest;
 using AiRaccoon.Infrastructure.Encryption;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Extraction;
 using AiRaccoon.Infrastructure.Ingestion;
 using AiRaccoon.Infrastructure.Logging;
@@ -84,7 +85,7 @@ internal static partial class AppRegistrations
             // service that may still log, and the metrics sink after the log sink's loss count.
             services.RegisterMetricsServices();
             services.RegisterLogServices();
-            services.RegisterEmbedDrainServices();
+            services.RegisterEmbedDrainTurn();
             services.RegisterPromotionQueue();
             services.RegisterWatchServices();
             services.RegisterSyncServices();
@@ -94,6 +95,8 @@ internal static partial class AppRegistrations
             services.RegisterObservabilityServices();
             services.RegisterExtractionServices();
             services.RegisterLongLivedBackgroundServices();
+            // Before bank maintenance: hosted services stop in reverse, so it stops first.
+            services.RegisterExecutor();
             services.RegisterBankMaintenanceBackgroundService();
         }
 
@@ -181,6 +184,7 @@ internal static partial class AppRegistrations
         {
             services.AddRequiredSingleton<ISweepService, SweepService>();
             services.AddSingleton<MaintenanceJobRunner>();
+            services.AddSingleton<WalCheckpointJob>();
             // One retention pass for both callers: the reaper below and `logs prune`.
             services.AddSingleton<ILogRetentionService, LogRetentionService>();
 
@@ -196,8 +200,8 @@ internal static partial class AppRegistrations
                     sp.GetRequiredService<IPlainTextChunker>(), sp.GetRequiredService<IEmbeddingService>(),
                     sp.GetRequiredService<IMemoryStore>(), sp.GetRequiredService<TimeProvider>(),
                     sp.GetRequiredService<ILogger<ChunkBoundaryRepairJob>>()),
-                new Vec0ReclaimJob(),
-                new VacuumJob(),
+                new Vec0ReclaimJob(sp.GetRequiredService<LaneAdmission>()),
+                new VacuumJob(admission: sp.GetRequiredService<LaneAdmission>()),
                 new MetricsRetentionJob(sp.GetRequiredService<TimeProvider>()),
                 new LogRetentionJob(sp.GetRequiredService<ILogRetentionService>(),
                     sp.GetRequiredService<ILogger<LogRetentionJob>>()),
@@ -215,7 +219,14 @@ internal static partial class AppRegistrations
 
                 new PendingEmbedJob(sp.GetRequiredService<IEntryEmbedder>(), sp.GetRequiredService<IEventPump<EmbedDrainRequest>>()),
 
-                new CodeReindexJob(sp.GetRequiredService<ICodeEmbedder>(), sp.GetRequiredService<IEventPump<EmbedDrainRequest>>())
+                new CodeReindexJob(sp.GetRequiredService<ICodeEmbedder>(), sp.GetRequiredService<IEventPump<EmbedDrainRequest>>()),
+
+                sp.GetRequiredService<WalCheckpointJob>(),
+                new NoiseRetentionJob(sp.GetRequiredService<INoiseEntryStore>(), sp.GetRequiredService<TimeProvider>(),
+                    sp.GetRequiredService<ILogger<NoiseRetentionJob>>()),
+                new PromotionAndSearchQualityRetentionJob(sp.GetRequiredService<IPromotionQueueStore>(),
+                    sp.GetRequiredService<ISearchQualityService>(), sp.GetRequiredService<TimeProvider>(),
+                    sp.GetRequiredService<ILogger<PromotionAndSearchQualityRetentionJob>>())
             ]);
             services.AddHostedService<BankMaintenanceHostedService>();
             services.AddHostedService<ProjectIdAliasCacheHostedService>();
@@ -229,7 +240,52 @@ internal static partial class AppRegistrations
         ///     <see cref="SqliteMemoryStore" />) needs it wherever <see cref="RegisterCoreMemoryServices" />
         ///     runs, including the narrower CLI graph that never registers this hosted service.
         /// </summary>
-        private void RegisterEmbedDrainServices() => services.AddHostedService<EmbedDrainService>();
+        private void RegisterEmbedDrainTurn() => services.AddSingleton<EmbedDrainTurn>();
+
+        /// <summary>The executor and the topics of its two lanes, in the order each lane visits them.</summary>
+        private void RegisterExecutor()
+        {
+            services.AddSingleton<IEventPump<MaintenanceCheckRequest>>(
+                new EventPump<MaintenanceCheckRequest>(new PumpTopic(1, 1, true)));
+            // Room for every job at once: a refused request would drop a due job until the next check.
+            services.AddSingleton<IEventPump<MaintenanceJobRequest>>(
+                new EventPump<MaintenanceJobRequest>(new PumpTopic(64, 64, true)));
+            services.AddSingleton<IEventPump<ModelMigrationRequest>>(
+                new EventPump<ModelMigrationRequest>(new PumpTopic(1, 1, true)));
+            services.AddSingleton<MaintenanceCheckTurn>();
+            services.AddSingleton<MaintenanceJobTurn>();
+            services.AddSingleton<ModelMigrationTurn>();
+            services.AddSingleton<IEventPump<SweepRequest>>(new EventPump<SweepRequest>(new PumpTopic(1, 1, true)));
+            services.AddSingleton<IEventPump<ExtractionRequest>>(
+                new EventPump<ExtractionRequest>(new PumpTopic(1, 1, true)));
+            services.AddSingleton<IEventPump<LogFlushRequest>>(
+                new EventPump<LogFlushRequest>(new PumpTopic(1, 1, true)));
+            services.AddSingleton<IEventPump<MetricsFlushRequest>>(
+                new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)));
+            // Lane 1 and the vacuum jobs must hold the same one.
+            services.AddSingleton<LaneAdmission>();
+            services.AddSingleton(static sp => new ExecutorLanes(
+                [
+                    sp.GetRequiredService<EmbedDrainTurn>().CreateTopic(),
+                    sp.GetRequiredService<ModelMigrationTurn>().CreateTopic()
+                ],
+                [
+                    sp.GetRequiredService<MaintenanceCheckTurn>().CreateTopic(),
+                    sp.GetRequiredService<MaintenanceJobTurn>().CreateTopic(),
+                    sp.GetRequiredService<SweepTask>().CreateTopic(),
+                    sp.GetRequiredService<ExtractionTask>().CreateTopic(),
+                    sp.GetRequiredService<LogFlusher>().CreateTopic(),
+                    sp.GetRequiredService<MetricsFlusher>().CreateTopic()
+                ],
+                sp.GetRequiredService<LaneAdmission>()));
+            services.AddSingleton(static sp => sp.GetRequiredService<MaintenanceCheckTurn>().CreateTrigger());
+            services.AddSingleton(static sp => sp.GetRequiredService<SweepTask>().CreateTrigger());
+            services.AddSingleton(static sp => sp.GetRequiredService<ExtractionTask>().CreateTrigger());
+            services.AddSingleton(static sp => sp.GetRequiredService<LogFlusher>().CreateTrigger());
+            services.AddSingleton(static sp => sp.GetRequiredService<MetricsFlusher>().CreateTrigger());
+            services.AddHostedService<Executor>();
+            services.AddHostedService<FlushLifecycleService>();
+        }
 
         /// <summary>
         ///     The capped buffer and its best-effort recorder alone (WP11): every graph that
@@ -257,7 +313,7 @@ internal static partial class AppRegistrations
             services.AddRequiredSingleton<IMetricsStore, SqliteMetricsStore>();
             services.AddRequiredSingleton<IProcessIoCounters, ProcessIoCounters>();
             services.AddRequiredSingleton<IRuntimeSampler, RuntimeMetricsSampler>();
-            services.AddHostedService<MetricsFlusher>();
+            services.AddSingleton<MetricsFlusher>();
             services.AddRequiredSingleton<IMetricsReportService, MetricsReportService>();
         }
 
@@ -273,12 +329,12 @@ internal static partial class AppRegistrations
             services.AddSingleton<LogLevelFloor>();
             services.AddSingleton<ISecretValuesReader, SecretValuesReader>();
             services.AddRequiredSingleton<ILogStore, SqliteLogStore>();
-            services.AddHostedService<LogFlusher>();
+            services.AddSingleton<LogFlusher>();
         }
 
         /// <summary>
         ///     Also registers the embed topic's <see cref="IEventPump{T}" /> singleton (see
-        ///     <see cref="RegisterEmbedDrainServices" />) — every caller of
+        ///     <see cref="RegisterEmbedDrainTurn" />) — every caller of
         ///     <see cref="RegisterCoreMemoryServices" /> constructs <see cref="FileIngestor" /> and
         ///     <see cref="SqliteMemoryStore" />, both of which require it whether or not this
         ///     process also runs the hosted drain consumer.
@@ -287,7 +343,7 @@ internal static partial class AppRegistrations
         {
             services.AddSingleton<IEventPump<EmbedDrainRequest>>(static _ =>
                 new EventPump<EmbedDrainRequest>(
-                    new PumpTopic(EmbedDrainService.PumpCeiling, EmbedDrainService.PumpCapacity, true)));
+                    new PumpTopic(EmbedDrainTurn.PumpCeiling, EmbedDrainTurn.PumpCapacity, true)));
             services.AddSingleton<O200kTokenizer>();
             services.AddSingleton<TokenCount>(static sp => sp.GetRequiredService<O200kTokenizer>().CountTokens);
             services.AddRequiredSingleton<IMarkdownChunker, MarkdownChunker>();
@@ -384,8 +440,8 @@ internal static partial class AppRegistrations
         /// <summary>Background loops for the long-lived web host — the sole surviving host shape, so always registered.</summary>
         private void RegisterLongLivedBackgroundServices()
         {
-            services.AddHostedService<ExtractionHostedService>();
-            services.AddHostedService<SweepHostedService>();
+            services.AddSingleton<ExtractionTask>();
+            services.AddSingleton<SweepTask>();
         }
 
         private void RegisterWatchServices()

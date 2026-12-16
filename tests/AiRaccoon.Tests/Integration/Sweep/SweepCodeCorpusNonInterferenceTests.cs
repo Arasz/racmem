@@ -1,11 +1,14 @@
 using AiRaccoon.Core.Access;
 using AiRaccoon.Core.Degradation;
 using AiRaccoon.Core.Memory;
+using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Degradation;
 using AiRaccoon.Infrastructure.Embedding;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Sqlite;
 using AiRaccoon.Tests.TestHelpers;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
@@ -18,7 +21,7 @@ namespace AiRaccoon.Tests.Integration.Sweep;
 /// <summary>
 ///     WP7 non-interference (docs/work/records/indexed/2026-08-21-code-search-implementation-plan.md §3.8; QA
 ///     catalog WP7-T03 "Sweep_DoesNotTouchCodeRows" — the code corpus has no TTL/degradation, so
-///     the reaper must never see or touch code rows. Mirrors <see cref="SweepHostedServiceTests" />
+///     the reaper must never see or touch code rows. Mirrors <see cref="SweepTaskTests" />
 ///     but adds a seeded code row alongside the expiring memory row.
 /// </summary>
 [Trait(TestCategories.Category, TestCategories.Integration)]
@@ -30,11 +33,15 @@ public sealed class SweepCodeCorpusNonInterferenceTests : IDisposable
     /// <summary>Longer than the entry's 1-day TTL, so one tick both fires and expires the row.</summary>
     private const int IntervalHours = 48;
 
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+
     private static readonly DateTimeOffset FixedNow = new(2026, 1, 15, 12, 0, 0, TimeSpan.Zero);
 
     private readonly string _bankPath;
     private readonly string _dataRoot = TestData.CreateTempRoot("sweep-code-non-interference");
-    private readonly SweepHostedService _service;
+    private readonly Executor _executor;
+    private readonly CadenceTrigger<SweepRequest> _trigger;
+    private readonly TurnTelemetry _telemetry = new(SweepTask.OperationName);
     private readonly SqliteMemoryStore _store;
     private readonly FakeTimeProvider _time;
 
@@ -46,8 +53,12 @@ public sealed class SweepCodeCorpusNonInterferenceTests : IDisposable
         _time = new FakeTimeProvider(FixedNow);
         _store = TestData.CreateMemoryStore(factory,
             new FakeLogger<SqliteMemoryStore>(), new SqliteMemorySourceStore(factory), new SingleChunkChunker(), _time, TestData.CreateEmbeddingService(), null, null, null, null, null, null, null);
-        _service = new SweepHostedService(_store, new SweepService(_store, _time), _time,
-            TestTelemetry.None, new FakeLogger<SweepHostedService>());
+        var sweep = new SweepTask(_store, new SweepService(_store, _time), TestData.NewRequestPump<SweepRequest>(), _time,
+            NoOpMeasurementRecorder.Instance, _telemetry,
+            new FakeLogger<SweepTask>());
+        _trigger = (CadenceTrigger<SweepRequest>)sweep.CreateTrigger();
+        _executor = new Executor(new ExecutorLanes([], [sweep.CreateTopic()]), [_trigger], TestTelemetry.None,
+            NullLogger<Executor>.Instance);
     }
 
     public void Dispose()
@@ -162,13 +173,13 @@ public sealed class SweepCodeCorpusNonInterferenceTests : IDisposable
     private async Task RunOneTickAsync()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        await _service.StartAsync(cancellationToken);
-        await _service.TimerArmed.WaitAsync(1, cancellationToken);
+        await _executor.StartAsync(cancellationToken);
+        (await _trigger.Waits.WaitAsync(1, Deadline, cancellationToken)).ShouldBeTrue();
 
         _time.Advance(TimeSpan.FromHours(IntervalHours));
 
-        await _service.Ticks.WaitAsync(1, cancellationToken);
-        await _service.StopAsync(cancellationToken);
+        (await _telemetry.Turns.WaitAsync(1, Deadline, cancellationToken)).ShouldBeTrue();
+        await _executor.StopAsync(cancellationToken);
     }
 
     private async Task<IReadOnlyList<string>> RemainingHashesAsync()

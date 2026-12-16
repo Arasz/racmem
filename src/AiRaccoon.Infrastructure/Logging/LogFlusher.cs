@@ -1,14 +1,15 @@
+using AiRaccoon.Infrastructure.Execution;
+using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Maintenance;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace AiRaccoon.Infrastructure.Logging;
 
 /// <summary>
-///     Drains the log buffer in bounded passes and writes rows to the bank. It reports failures without
+///     Drains the log buffer in bounded passes on lane 2 and writes rows to the bank. It reports failures without
 ///     stopping the host or re-queuing rows that the store did not write.
 /// </summary>
 public sealed partial class LogFlusher(
@@ -19,13 +20,14 @@ public sealed partial class LogFlusher(
     TimeProvider timeProvider,
     IOperationTelemetry telemetry,
     IMeasurementRecorder recorder,
+    IEventPump<LogFlushRequest> pump,
     ILogger<LogFlusher> logger)
-    : BackgroundService
+    : ILaneTurn
 {
     /// <summary>Span name and `operation` tag of one flush pass.</summary>
     internal const string OperationName = "logs.flush";
 
-    /// <summary>Wall-clock budget for one pass, drain and write together.</summary>
+    /// <summary>Expected time of one pass; a longer one is reported, not cancelled.</summary>
     internal static readonly TimeSpan PassDeadline = TimeSpan.FromSeconds(LogConfigKeys.PassDeadlineSeconds);
 
     /// <summary>Caps the shutdown-time final flush so a slow or hanging store can never hang shutdown.</summary>
@@ -33,45 +35,35 @@ public sealed partial class LogFlusher(
 
     private static readonly LogLevel FallbackMinimumLevel = LogLevel.Warning;
 
+    // One writer at a time: the lane's turn and the shutdown flush.
+    private readonly SemaphoreSlim _sink = new(1);
     private long _droppedRows;
     private long _reportedRefusals;
 
     /// <summary>Where a loss is reported; stderr in the product, a StringWriter in tests.</summary>
     internal TextWriter StandardError { get; init; } = Console.Error;
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        await ApplyBufferCapacitySafeAsync(stoppingToken);
-
-        using var timer = new PeriodicTimer(await ReadFlushIntervalSafeAsync(stoppingToken), timeProvider);
-        TimerArmed.Increment();
-        while (await timer.WaitForNextTickAsync(stoppingToken))
+    public ILaneTopic CreateTopic() => new LaneTopic<LogFlushRequest>(OperationName, pump,
+        async (request, cancellationToken) =>
         {
-            try
+            // Only after a full batch was saved: an unconditional follow-up would spin on a failing store.
+            if (await FlushOnceAsync(cancellationToken))
             {
-                await FlushOnceAsync(stoppingToken);
+                pump.TryEnqueue(request);
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                // Shutdown, not a failure: the pass is ending because the host is.
-                break;
-            }
-            catch (Exception ex)
-            {
-                // Keep a failed pass from stopping the host. The next tick can retry.
-                Log.PassFailed(logger, ex);
-            }
+        // No lag row: one per turn would make the metrics flush commit on an idle server.
+        }, PassDeadline, timeProvider, recorder: null, logger);
 
-            timer.Period = await ReadFlushIntervalSafeAsync(stoppingToken);
-        }
-    }
+    public ICadenceTrigger CreateTrigger() => new CadenceTrigger<LogFlushRequest>(pump, new LogFlushRequest(),
+        cancellationToken => new ValueTask<TimeSpan>(ReadFlushIntervalSafeAsync(cancellationToken)), timeProvider,
+        logger);
 
     /// <summary>
-    ///     Drains and flushes whatever is still queued before the host stops. Bounded by
+    ///     Writes what is still queued as the host stops. Bounded by
     ///     <see cref="ShutdownFlushTimeout" /> on the timer's own <see cref="TimeProvider" />, and what
     ///     the pass drained but could not write is counted, never silently lost.
     /// </summary>
-    public override async Task StopAsync(CancellationToken cancellationToken)
+    internal async Task FlushAtShutdownAsync(CancellationToken cancellationToken)
     {
         using var timeoutCts = new CancellationTokenSource(ShutdownFlushTimeout, timeProvider);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
@@ -87,7 +79,11 @@ public sealed partial class LogFlusher(
         }
         catch (OperationCanceledException)
         {
-            // The final pass counts its own abandonment; cancellation here is the bound doing its job.
+            // Held by someone else: our own pass releases the sink on the way out.
+            if (_sink.CurrentCount == 0)
+            {
+                Log.SinkStillOwned(logger);
+            }
         }
         catch (Exception ex)
         {
@@ -102,34 +98,39 @@ public sealed partial class LogFlusher(
         {
             CountAbandonedAtShutdown(abandoned);
         }
-
-        await base.StopAsync(cancellationToken);
     }
-
-    /// <summary>Signals when the periodic timer is armed.</summary>
-    internal TickSignal TimerArmed { get; } = new();
 
     /// <summary>Signals after each flush pass.</summary>
     internal TickSignal Flushes { get; } = new();
 
     /// <summary>One flush pass. Test seam: the periodic loop and shutdown both go through it.</summary>
-    internal async Task FlushOnceAsync(CancellationToken cancellationToken)
+    internal async Task<bool> FlushOnceAsync(CancellationToken cancellationToken)
+    {
+        await _sink.WaitAsync(cancellationToken);
+        try
+        {
+            return await FlushBatchAsync(cancellationToken);
+        }
+        finally
+        {
+            _sink.Release();
+        }
+    }
+
+    private async Task<bool> FlushBatchAsync(CancellationToken cancellationToken)
     {
         using var pass = telemetry.Begin(OperationName);
         await RefreshMinimumLevelSafeAsync(cancellationToken);
         ReportPumpRefusals();
 
-        using var deadlineCts = new CancellationTokenSource(PassDeadline, timeProvider);
-        using var passCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadlineCts.Token);
-
-        if (!await IsStoreAvailableSafeAsync(passCts.Token))
+        if (!await IsStoreAvailableSafeAsync(cancellationToken))
         {
             // Nothing was drained: the entries are still in the pump, so nothing is lost and nothing
             // needs counting. Draining first is the defect this gate exists to prevent.
             Log.StoreUnavailable(logger);
             pass.Succeeded();
             Flushes.Increment();
-            return;
+            return false;
         }
 
         var batch = buffer.DrainUpTo(LogConfigKeys.PassRowCap);
@@ -137,19 +138,21 @@ public sealed partial class LogFlusher(
         {
             pass.Succeeded();
             Flushes.Increment();
-            return;
+            return false;
         }
 
         pass.NoteWork();
         pass.RecordRows(batch.Count);
+        var saved = false;
 
         try
         {
-            var snapshotId = await store.GetOrCreateSnapshotAsync(passCts.Token);
+            var snapshotId = await store.GetOrCreateSnapshotAsync(cancellationToken);
             var save = await store.SaveBatchAsync([.. batch.Select(entry => entry with { SnapshotId = snapshotId })],
-                passCts.Token);
+                cancellationToken);
             if (save.Failure is null)
             {
+                saved = true;
                 pass.Succeeded();
             }
             else
@@ -169,13 +172,14 @@ public sealed partial class LogFlusher(
         catch (Exception ex)
         {
             // Anything thrown before the first chunk (the snapshot, the settings read, the connection)
-            // committed nothing, so the whole drained batch is the remainder. The pass deadline firing
-            // here is the same shape.
+            // committed nothing, so the whole drained batch is the remainder. A cancelled pass is the
+            // same shape.
             CountDropped(batch.Count, ex);
             pass.Failed(ex);
         }
 
         Flushes.Increment();
+        return saved && batch.Count == LogConfigKeys.PassRowCap;
     }
 
     private async Task<bool> IsStoreAvailableSafeAsync(CancellationToken cancellationToken)
@@ -320,7 +324,7 @@ public sealed partial class LogFlusher(
             ? level
             : FallbackMinimumLevel;
 
-    private async Task ApplyBufferCapacitySafeAsync(CancellationToken cancellationToken)
+    internal async Task ApplyBufferCapacitySafeAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -383,5 +387,9 @@ public sealed partial class LogFlusher(
         [LoggerMessage(EventId = 991, Level = LogLevel.Warning,
             Message = "Shutdown abandoned {Rows} queued log entries; they are counted as dropped")]
         public static partial void ShutdownAbandoned(ILogger logger, int rows);
+
+        [LoggerMessage(EventId = 992, Level = LogLevel.Warning,
+            Message = "Shutdown bank log flush gave up: another pass still held the sink")]
+        public static partial void SinkStillOwned(ILogger logger);
     }
 }

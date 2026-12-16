@@ -132,7 +132,7 @@ public sealed partial class EntryEmbedder(
             return false;
         }
 
-        using var pass = telemetry.Begin(EmbedDrainService.OperationName);
+        using var pass = telemetry.Begin(EmbedDrainTurn.OperationName);
         var startedAt = timeProvider.GetTimestamp();
         var drained = 0;
         try
@@ -214,7 +214,7 @@ public sealed partial class EntryEmbedder(
             }
 
             // RecordRows MUST run before Succeeded() (#548 review, B1) — the same rule as
-            // EmbedDrainService.DrainOnceAsync: Succeeded() claims the scope's one measurement.
+            // EmbedDrainTurn.DrainOnceAsync: Succeeded() claims the scope's one measurement.
             pass.RecordRows(drained);
             pass.Succeeded();
             reporter.PassFinished(logger, corpus, drained, timeProvider.GetElapsedTime(startedAt));
@@ -311,17 +311,17 @@ public sealed partial class EntryEmbedder(
     ///     <see cref="DrainMigrationAsync" />'s own loop) — a single bounded batch rather than a full
     ///     drain, for <see cref="PendingEmbedJob" />'s on-demand sweep. A bank with no engine drains nothing.
     /// </summary>
-    public async Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
+    public async Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(await connection.ReadSettingAsync(EmbeddingSettingsKeys.Provider, cancellationToken)))
         {
-            return 0;
+            return default;
         }
 
         var batch = (await connection.QueryAsync<EmbedRow>(Def(MemorySql.SelectAllPendingForEmbed,
             new { limit }, cancellationToken))).ToList();
-        return await EmbedAsync(connection, batch, cancellationToken);
+        return new EmbedBatch(batch.Count, await EmbedAsync(connection, batch, cancellationToken));
     }
 
     /// <summary>Embeds a query string, or null when the bank has no engine — search degrades rather than failing.</summary>

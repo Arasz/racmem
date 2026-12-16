@@ -73,7 +73,9 @@ public sealed class MaintenanceCommands(IMaintenanceStatsStore maintenanceStats,
             : FormatDelta(current.TotalBytes - previous.Value.TotalBytes, previous.Value.TotalBytes);
 
         await streams.WriteOutputLineAsync($"checkpoint interval: {checkpoint} min");
-        await streams.WriteOutputLineAsync($"vacuum interval: {vacuum} days");
+        await streams.WriteOutputLineAsync(vacuum is { } days
+            ? $"vacuum interval: {days} days"
+            : $"vacuum interval: {BankMaintenanceConfigKeys.DefaultVacuumInterval.TotalHours:0} hours");
         await streams.WriteOutputLineAsync($"embed rows per run: {embedRowsPerRun}");
         await streams.WriteOutputLineAsync($"db file: {FormatBytes(current.DbBytes)}");
         await streams.WriteOutputLineAsync($"wal: {FormatBytes(current.WalBytes)}");

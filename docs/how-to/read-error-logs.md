@@ -47,9 +47,10 @@ file log's level: that one is fixed before the host starts (see
 `--log-level` sets the level of the console or quiet file only; it does not change what reaches the
 bank.
 
-Entries queue in a capped buffer (default **2,048**, ceiling **16,384**, key
+Entries queue in a capped buffer (default and ceiling **16,384**, key
 `logs.buffer-capacity.global`) and `LogFlusher` drains it every 30 s (`logs.flush-interval-seconds.global`),
-at most 2,000 rows and 8 seconds per pass. The writer never drains while the store is unavailable,
+at most 2,000 rows per pass; a full pass queues the next one. A pass longer than 8 seconds is reported, not
+cancelled. After every service has stopped, a last flush writes what is left, for at most 5 seconds. The writer never drains while the store is unavailable,
 and never re-queues a failed batch. What it loses is counted: `logs.dropped` (best-effort, a full measurement buffer can refuse it) and
 `metrics.abandoned` in the measurement buffer, plus one line on stderr.
 

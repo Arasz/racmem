@@ -30,7 +30,7 @@ public sealed class MeasurementBufferTests
         }
 
         buffer.DroppedCount.ShouldBe(0);
-        buffer.DrainAll().Count.ShouldBe(600);
+        buffer.DrainUpTo(int.MaxValue).Count.ShouldBe(600);
     }
 
     [Fact]
@@ -44,7 +44,7 @@ public sealed class MeasurementBufferTests
         }
 
         buffer.DroppedCount.ShouldBe(0);
-        buffer.DrainAll().Count.ShouldBe(1000);
+        buffer.DrainUpTo(int.MaxValue).Count.ShouldBe(1000);
     }
 
     [Fact]
@@ -63,7 +63,7 @@ public sealed class MeasurementBufferTests
 
         accepted.ShouldBe(1000);
         buffer.DroppedCount.ShouldBe(200);
-        buffer.DrainAll().Count.ShouldBe(1000);
+        buffer.DrainUpTo(int.MaxValue).Count.ShouldBe(1000);
     }
 
     [Fact]
@@ -74,7 +74,7 @@ public sealed class MeasurementBufferTests
         buffer.TryEnqueue(AMeasurement());
         buffer.TryEnqueue(AMeasurement()).ShouldBeFalse(); // dropped: at capacity
 
-        buffer.DrainAll().Count.ShouldBe(2);
+        buffer.DrainUpTo(int.MaxValue).Count.ShouldBe(2);
 
         buffer.TryEnqueue(AMeasurement()).ShouldBeTrue("drained buffer has room again");
     }
@@ -86,7 +86,7 @@ public sealed class MeasurementBufferTests
         buffer.TryEnqueue(AMeasurement());
         buffer.TryEnqueue(AMeasurement());
 
-        buffer.DrainAll();
+        buffer.DrainUpTo(int.MaxValue);
 
         buffer.EnqueuedCount.ShouldBe(2, "the no-recursion gate reads this across a flush; draining must not move it");
     }
@@ -98,7 +98,7 @@ public sealed class MeasurementBufferTests
         buffer.TryEnqueue(AMeasurement()).ShouldBeTrue();
         buffer.TryEnqueue(AMeasurement()).ShouldBeFalse();
 
-        buffer.DrainAll();
+        buffer.DrainUpTo(int.MaxValue);
         buffer.ApplyCapacity(2);
 
         buffer.TryEnqueue(AMeasurement()).ShouldBeTrue();

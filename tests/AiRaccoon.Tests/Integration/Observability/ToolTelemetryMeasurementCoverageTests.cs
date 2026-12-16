@@ -66,7 +66,7 @@ public sealed class ToolTelemetryMeasurementCoverageTests
                 // Drained BEFORE StopAsync: the flusher's own 30s interval will not have ticked, but
                 // its StopAsync override flushes what is left, so a drain after shutdown finds an
                 // empty buffer. Draining here reads exactly what the tool-level hook enqueued.
-                foreach (var measurement in buffer.DrainAll())
+                foreach (var measurement in buffer.DrainUpTo(int.MaxValue))
                 {
                     recorded.Add(measurement.Name);
                 }

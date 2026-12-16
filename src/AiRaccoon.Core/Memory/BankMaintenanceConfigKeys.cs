@@ -9,7 +9,8 @@ public static class BankMaintenanceConfigKeys
 
     public const int DefaultCheckpointIntervalMinutes = 60;
 
-    public const int DefaultVacuumIntervalDays = 7;
+    /// <summary>Time between vacuums when no interval is configured.</summary>
+    public static readonly TimeSpan DefaultVacuumInterval = TimeSpan.FromHours(4);
 
     /// <summary>Ceiling for the vacuum interval: TimeSpan.FromDays overflows beyond this.</summary>
     public const int MaxVacuumIntervalDays = 36500;
@@ -59,10 +60,11 @@ public static class BankMaintenanceConfigKeys
 
     public static int ParseSearchQualityRetentionDays(string? value) => int.TryParse(value, out var days) && days > 0 ? days : DefaultSearchQualityRetentionDays;
 
-    public static int ParseVacuumIntervalDays(string? value) =>
+    /// <summary>Null when unset or not a positive number: use <see cref="DefaultVacuumInterval" />.</summary>
+    public static int? ParseVacuumIntervalDays(string? value) =>
         int.TryParse(value, out var days) && days > 0
             ? Math.Min(days, MaxVacuumIntervalDays)
-            : DefaultVacuumIntervalDays;
+            : null;
 
     /// <summary>
     ///     True when <paramref name="value" /> is empty (unset) or an integer inside

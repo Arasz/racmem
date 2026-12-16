@@ -16,7 +16,7 @@ namespace AiRaccoon.Tests.Integration.Embedding;
 /// <summary>
 ///     WP11-C (docs/work/records/indexed/2026-08-22-post-delta-3-plan.md §WP11, owner gates G18/G19): the embed
 ///     drain's rows-per-run becomes one bank setting, <c>maintenance.embed-rows-per-run.global</c>,
-///     read by <see cref="EmbedDrainService" /> for both corpora — default 128
+///     read by <see cref="EmbedDrainTurn" /> for both corpora — default 128
 ///     (<see cref="BankMaintenanceConfigKeys.DefaultEmbedRowsPerRun" />), unchanged from B2's
 ///     hardcoded constant.
 /// </summary>
@@ -71,7 +71,7 @@ public sealed class RowBudgetTests : IDisposable
     [RetryFact]
     public void ResolveRowsPerRun_Unset_Returns128_AndNeverWarns()
     {
-        var logger = new FakeLogger<EmbedDrainService>();
+        var logger = new FakeLogger<EmbedDrainTurn>();
         var service = NewService(TestData.NewEmbedDrainPump(), logger: logger);
 
         service.ResolveRowsPerRun(null).ShouldBe(BankMaintenanceConfigKeys.DefaultEmbedRowsPerRun);
@@ -83,7 +83,7 @@ public sealed class RowBudgetTests : IDisposable
     [RetryFact]
     public void ResolveRowsPerRun_Garbage_Returns128_AndWarns()
     {
-        var logger = new FakeLogger<EmbedDrainService>();
+        var logger = new FakeLogger<EmbedDrainTurn>();
         var service = NewService(TestData.NewEmbedDrainPump(), logger: logger);
 
         service.ResolveRowsPerRun("not-a-number").ShouldBe(BankMaintenanceConfigKeys.DefaultEmbedRowsPerRun);
@@ -100,7 +100,7 @@ public sealed class RowBudgetTests : IDisposable
     [RetryFact]
     public void ResolveRowsPerRun_CalledTwiceWithTheSameGarbage_WarnsOnlyOnce()
     {
-        var logger = new FakeLogger<EmbedDrainService>();
+        var logger = new FakeLogger<EmbedDrainTurn>();
         var service = NewService(TestData.NewEmbedDrainPump(), logger: logger);
 
         service.ResolveRowsPerRun("not-a-number");
@@ -113,7 +113,7 @@ public sealed class RowBudgetTests : IDisposable
     [RetryFact]
     public void ResolveRowsPerRun_TwoDistinctGarbageValues_WarnsForEach()
     {
-        var logger = new FakeLogger<EmbedDrainService>();
+        var logger = new FakeLogger<EmbedDrainTurn>();
         var service = NewService(TestData.NewEmbedDrainPump(), logger: logger);
 
         service.ResolveRowsPerRun("garbage-one");
@@ -126,7 +126,7 @@ public sealed class RowBudgetTests : IDisposable
     [RetryFact]
     public void ResolveRowsPerRun_OverCeiling_ClampsToTheCeiling_AndWarns()
     {
-        var logger = new FakeLogger<EmbedDrainService>();
+        var logger = new FakeLogger<EmbedDrainTurn>();
         var service = NewService(TestData.NewEmbedDrainPump(), logger: logger);
 
         service.ResolveRowsPerRun("2000000000").ShouldBe(BankMaintenanceConfigKeys.MaxEmbedRowsPerRun);
@@ -138,7 +138,7 @@ public sealed class RowBudgetTests : IDisposable
     [RetryFact]
     public void ResolveRowsPerRun_BelowTheFloor_ClampsToTheFloor_AndWarns()
     {
-        var logger = new FakeLogger<EmbedDrainService>();
+        var logger = new FakeLogger<EmbedDrainTurn>();
         var service = NewService(TestData.NewEmbedDrainPump(), logger: logger);
 
         service.ResolveRowsPerRun((BankMaintenanceConfigKeys.MinEmbedRowsPerRun - 1).ToString())
@@ -147,13 +147,13 @@ public sealed class RowBudgetTests : IDisposable
         logger.Collector.GetSnapshot().Count(r => r.Level == LogLevel.Warning).ShouldBe(1);
     }
 
-    private EmbedDrainService NewService(IEventPump<EmbedDrainRequest> pump, ILogger<EmbedDrainService>? logger = null) =>
+    private EmbedDrainTurn NewService(IEventPump<EmbedDrainRequest> pump, ILogger<EmbedDrainTurn>? logger = null) =>
         new(pump, _factory,
             TestData.CreateEntryEmbedder(new CountingEmbeddingService(), Substitute.For<IModelMigrationLease>(), TimeProvider.System, new VecDimensionReconciler()),
             new CodeEmbedder(new FakeCodeEmbeddingService(), NullLoggerFor<CodeEmbedder>(), new VecDimensionReconciler()),
             new SqliteSettingsStore(_factory), new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System),
             TimeProvider.System,
-            TestTelemetry.None, logger ?? NullLoggerFor<EmbedDrainService>());
+            TestTelemetry.None, logger ?? NullLoggerFor<EmbedDrainTurn>());
 
     private static ILogger<T> NullLoggerFor<T>() => Microsoft.Extensions.Logging.Abstractions.NullLogger<T>.Instance;
 

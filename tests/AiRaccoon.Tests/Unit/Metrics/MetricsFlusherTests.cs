@@ -1,3 +1,5 @@
+using AiRaccoon.Infrastructure.Execution;
+using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Metrics;
@@ -25,10 +27,24 @@ public sealed class MetricsFlusherTests
     private static Measurement AMeasurement(string name = "test.metric") =>
         new(name, MeasurementKind.Counter, 1, "count", FixedNow);
 
+    private static EventPump<MetricsFlushRequest> NewPump() => new(new PumpTopic(1, 1, true));
+
+    private static MeasurementBuffer BufferWith(int rows)
+    {
+        var buffer = new MeasurementBuffer(rows);
+        for (var i = 0; i < rows; i++)
+        {
+            buffer.TryEnqueue(AMeasurement());
+        }
+
+        return buffer;
+    }
+
     private static MetricsFlusher CreateFlusher(IMeasurementBuffer buffer, IMetricsStore store,
-        ISettingsStore? settings = null, FakeTimeProvider? time = null) =>
+        ISettingsStore? settings = null, FakeTimeProvider? time = null,
+        IEventPump<MetricsFlushRequest>? pump = null) =>
         new(buffer, store, settings ?? new InMemorySettings(), time ?? new FakeTimeProvider(FixedNow),
-            TestTelemetry.None, NullLogger<MetricsFlusher>.Instance);
+            TestTelemetry.None, pump ?? NewPump(), NullLogger<MetricsFlusher>.Instance);
 
     [Fact]
     public async Task FlushOnceAsync_BurstWithinCapacity_WritesAllMeasurementsWhole()
@@ -213,52 +229,89 @@ public sealed class MetricsFlusherTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_FlushesAtTheConfiguredInterval()
+    public async Task TheTrigger_RequestsAFlush_AtTheConfiguredInterval()
     {
+        var ct = TestContext.Current.CancellationToken;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var settings = new InMemorySettings();
         settings.Values[MetricsConfigKeys.FlushIntervalSecondsGlobal] = "5";
         var time = new FakeTimeProvider(FixedNow);
-        var buffer = new MeasurementBuffer(1000);
-        buffer.TryEnqueue(AMeasurement()); // F7: self-metrics only land when a flush drains something
-        var store = new FakeMetricsStore();
-        var flusher = CreateFlusher(buffer, store, settings, time);
+        var flusher = CreateFlusher(new MeasurementBuffer(10), new FakeMetricsStore(), settings, time);
+        var topic = flusher.CreateTopic();
+        var run = flusher.CreateTrigger().RunAsync(cancel.Token);
 
-        using var cts = new CancellationTokenSource();
-        var run = flusher.StartAsync(cts.Token);
+        time.Advance(TimeSpan.FromSeconds(4));
+        (await topic.RunOneAsync(ct)).ShouldBeFalse();
+        time.Advance(TimeSpan.FromSeconds(1));
+        await topic.WaitForRequestAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
 
-        await flusher.TimerArmed.WaitAsync(1, TestContext.Current.CancellationToken);
-        await AdvanceUntilAsync(time, flusher.Flushes, 1, TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-
-        run.IsFaulted.ShouldBeFalse();
-        store.Saved.ShouldContain(m => m.Name == "metrics.flush.duration_ms");
-
-        await flusher.StopAsync(TestContext.Current.CancellationToken);
+        (await topic.RunOneAsync(ct)).ShouldBeTrue();
+        await cancel.CancelAsync();
+        await Should.ThrowAsync<OperationCanceledException>(() => run);
     }
 
     [Fact]
-    public async Task ExecuteAsync_MissingSetting_FallsBackToDefaultInterval()
+    public async Task AMetricsTurn_TakesAtMost5000Rows_AndRequestsAFollowUp()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pump = NewPump();
+        var buffer = BufferWith(MetricsFlusher.PassRowCap + 1);
+        var store = new FakeMetricsStore();
+        var topic = CreateFlusher(buffer, store, pump: pump).CreateTopic();
+        pump.TryEnqueue(new MetricsFlushRequest());
+
+        (await topic.RunOneAsync(ct)).ShouldBeTrue();
+        buffer.QueuedCount.ShouldBe(1);
+        (await topic.RunOneAsync(ct)).ShouldBeTrue("a full batch left a row waiting");
+        buffer.QueuedCount.ShouldBe(0, "the turn leaves nothing of its own in the buffer");
+        (await topic.RunOneAsync(ct)).ShouldBeFalse("a partial batch emptied the buffer");
+    }
+
+    [Fact]
+    public async Task AMetricsTurnWhoseSaveFailed_RequestsNoFollowUp()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pump = NewPump();
+        var topic = CreateFlusher(BufferWith(MetricsFlusher.PassRowCap + 1), new FailingOnceStore(0), pump: pump)
+            .CreateTopic();
+        pump.TryEnqueue(new MetricsFlushRequest());
+
+        (await topic.RunOneAsync(ct)).ShouldBeTrue();
+
+        (await topic.RunOneAsync(ct)).ShouldBeFalse("a failing store must not be retried in a busy loop");
+    }
+
+    [Fact]
+    public async Task ShutdownFlush_MoreQueuedThanOneTurnTakes_WritesThemAll()
+    {
+        var buffer = BufferWith(MetricsFlusher.PassRowCap * 2 + 1);
+        var store = new FakeMetricsStore();
+        var flusher = CreateFlusher(buffer, store);
+
+        await flusher.FlushAtShutdownAsync(TestContext.Current.CancellationToken);
+
+        store.Saved.Count(m => m.Name == "test.metric").ShouldBe(MetricsFlusher.PassRowCap * 2 + 1);
+        buffer.QueuedCount.ShouldBe(0);
+        flusher.AbandonedCount.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task ShutdownFlush_RowsItCouldNotTake_AreCountedAsAbandoned()
     {
         var time = new FakeTimeProvider(FixedNow);
-        var buffer = new MeasurementBuffer(1000);
-        var store = new FakeMetricsStore();
-        var flusher = CreateFlusher(buffer, store, new InMemorySettings(), time);
+        var flusher = CreateFlusher(BufferWith(MetricsFlusher.PassRowCap + 7), new HangingMetricsStore(), time: time);
 
-        using var cts = new CancellationTokenSource();
-        var run = flusher.StartAsync(cts.Token);
+        var stop = flusher.FlushAtShutdownAsync(CancellationToken.None);
+        time.Advance(MetricsFlusher.ShutdownFlushTimeout + TimeSpan.FromSeconds(1));
+        await stop.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
-        await flusher.TimerArmed.WaitAsync(1, TestContext.Current.CancellationToken);
-        await AdvanceUntilAsync(time, flusher.Flushes, 1,
-            TimeSpan.FromSeconds(MetricsConfigKeys.DefaultFlushIntervalSeconds), TestContext.Current.CancellationToken);
-
-        run.IsFaulted.ShouldBeFalse();
-
-        await flusher.StopAsync(TestContext.Current.CancellationToken);
+        flusher.AbandonedCount.ShouldBeGreaterThanOrEqualTo(7);
     }
 
-    // ── Blocker 2: StopAsync must drain and flush the buffer, bounded, before the host stops. ──
+    // ── Blocker 2: the shutdown flush must drain and flush the buffer, bounded, before the host stops. ──
 
     [Fact]
-    public async Task StopAsync_DrainsAndFlushesTheBufferBeforeStopping()
+    public async Task ShutdownFlush_DrainsAndFlushesTheBufferBeforeStopping()
     {
         var buffer = new MeasurementBuffer(1000);
         buffer.TryEnqueue(AMeasurement());
@@ -266,26 +319,26 @@ public sealed class MetricsFlusherTests
         var store = new FakeMetricsStore();
         var flusher = CreateFlusher(buffer, store);
 
-        await flusher.StopAsync(TestContext.Current.CancellationToken);
+        await flusher.FlushAtShutdownAsync(TestContext.Current.CancellationToken);
 
         store.Saved.Count(m => m.Name == "test.metric").ShouldBe(2,
             "a session that only ever enqueues must not lose its buffered rows on shutdown");
     }
 
     [Fact]
-    public async Task StopAsync_EmptyBuffer_RecordsNoSelfMetrics()
+    public async Task ShutdownFlush_EmptyBuffer_RecordsNoSelfMetrics()
     {
         var buffer = new MeasurementBuffer(1000);
         var store = new FakeMetricsStore();
         var flusher = CreateFlusher(buffer, store);
 
-        await flusher.StopAsync(TestContext.Current.CancellationToken);
+        await flusher.FlushAtShutdownAsync(TestContext.Current.CancellationToken);
 
         store.Saved.ShouldBeEmpty("F7: a shutdown flush that drained nothing writes no self-metrics");
     }
 
     [Fact]
-    public async Task StopAsync_StoreHangsOnTheFinalFlush_ReturnsWithinTheBoundedTimeout_InsteadOfHanging()
+    public async Task ShutdownFlush_StoreHangsOnTheFinalFlush_ReturnsWithinTheBoundedTimeout_InsteadOfHanging()
     {
         var buffer = new MeasurementBuffer(1000);
         buffer.TryEnqueue(AMeasurement());
@@ -293,10 +346,10 @@ public sealed class MetricsFlusherTests
         var time = new FakeTimeProvider(FixedNow);
         var flusher = CreateFlusher(buffer, store, time: time);
 
-        var stopTask = flusher.StopAsync(CancellationToken.None);
+        var stopTask = flusher.FlushAtShutdownAsync(CancellationToken.None);
         time.Advance(MetricsFlusher.ShutdownFlushTimeout + TimeSpan.FromSeconds(1));
 
-        // The bound is fake time (ShutdownFlushTimeout, advanced above): StopAsync must complete
+        // The bound is fake time (ShutdownFlushTimeout, advanced above): it must complete
         // on its own; only the test's token ends a genuine hang (PR #464).
         await stopTask.WaitAsync(TestContext.Current.CancellationToken);
     }
@@ -321,7 +374,7 @@ public sealed class MetricsFlusherTests
         await flusher.FlushOnceAsync(TestContext.Current.CancellationToken);
 
         store.Saved.Single(m => m.Name == MetricsConfigKeys.BufferFillMetricName).Value.ShouldBe(3,
-            "the gauge must read the queue before DrainAll empties it, not after");
+            "the gauge must read the queue before the drain empties it, not after");
     }
 
     /// <summary>
@@ -372,25 +425,18 @@ public sealed class MetricsFlusherTests
     ///     transactions each waiting out the 5 s busy timeout would outlive the flush interval many times.
     /// </summary>
     [Fact]
-    public async Task FlushOnceAsync_PassExceedsTheDeadline_AbandonsTheRemainderAndCompletes()
+    public async Task APassPastItsExpectedTime_IsNotCancelled()
     {
-        var buffer = new MeasurementBuffer(1000);
-        buffer.TryEnqueue(AMeasurement());
-        buffer.TryEnqueue(AMeasurement());
+        using var cancel = new CancellationTokenSource();
         var time = new FakeTimeProvider(FixedNow);
-        var store = new HangingBatchStore();
-        var flusher = CreateFlusher(buffer, store, time: time);
+        var store = new HangingMetricsStore();
+        var pass = CreateFlusher(BufferWith(1), store, time: time).FlushOnceAsync(cancel.Token);
 
-        var flush = flusher.FlushOnceAsync(TestContext.Current.CancellationToken);
-        await store.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
-        time.Advance(MetricsFlusher.PassDeadline + TimeSpan.FromSeconds(1));
-        await flush.WaitAsync(TestContext.Current.CancellationToken);
+        time.Advance(MetricsFlusher.PassDeadline * 2);
 
-        buffer.TryEnqueue(AMeasurement());
-        await flusher.FlushOnceAsync(TestContext.Current.CancellationToken);
-
-        store.Saved.Where(m => m.Name == MetricsConfigKeys.AbandonedMetricName).Select(m => m.Value)
-            .Last().ShouldBe(2d, "a pass stopped by the deadline must count the rows it never wrote");
+        store.SaveToken.IsCancellationRequested.ShouldBeFalse("an overrun is reported by the topic, not cancelled");
+        await cancel.CancelAsync();
+        await Should.ThrowAsync<OperationCanceledException>(() => pass);
     }
 
     private sealed class FakeMetricsStore : IMetricsStore
@@ -415,8 +461,13 @@ public sealed class MetricsFlusherTests
     /// <summary>Never completes on its own — only cancellation (the shutdown-flush timeout) ends the wait.</summary>
     private sealed class HangingMetricsStore : IMetricsStore
     {
-        public Task<MetricsSaveResult> SaveBatchAsync(IReadOnlyList<Measurement> measurements, CancellationToken cancellationToken = default) =>
-            HangAsync(cancellationToken);
+        public CancellationToken SaveToken { get; private set; }
+
+        public Task<MetricsSaveResult> SaveBatchAsync(IReadOnlyList<Measurement> measurements, CancellationToken cancellationToken = default)
+        {
+            SaveToken = cancellationToken;
+            return HangAsync(cancellationToken);
+        }
 
         private static async Task<MetricsSaveResult> HangAsync(CancellationToken cancellationToken)
         {

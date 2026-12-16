@@ -6,7 +6,7 @@ namespace AiRaccoon.Infrastructure.Embedding;
 
 /// <summary>
 ///     The embed drain's one log + metric surface. Both drainers report through this:
-///     EmbedDrainService's bounded pump pass and EntryEmbedder's lease-held migration drain.
+///     EmbedDrainTurn's bounded pump pass and EntryEmbedder's lease-held migration drain.
 /// </summary>
 public sealed partial class EmbedDrainReporter(IMeasurementRecorder measurements, TimeProvider timeProvider)
 {
@@ -15,6 +15,11 @@ public sealed partial class EmbedDrainReporter(IMeasurementRecorder measurements
     ///     reports — one 1013 per stride crossed, O(elapsed time) not O(rows).
     /// </summary>
     internal static TimeSpan ProgressStride => SqliteModelMigrationLease.LeaseTtl;
+
+    /// <summary>Records the rows still to embed as the drain topic's lag figure.</summary>
+    public void DrainLag(string topic, long rows) => measurements.Record(new Measurement(
+        $"{MetricsConfigKeys.SchedulerMetricPrefix}{topic}.lag", MeasurementKind.Gauge, rows, "count",
+        timeProvider.GetUtcNow(), MetricsConfigKeys.SelfMetricsProjectId));
 
     public void PassStarted(ILogger logger, EmbedCorpus corpus) => Log.DrainStarted(logger, corpus);
 
@@ -68,7 +73,7 @@ public sealed partial class EmbedDrainReporter(IMeasurementRecorder measurements
     }
 
     /// <summary>
-    ///     1002-1007 moved VERBATIM from EmbedDrainService — same ids, same levels, same
+    ///     1002-1007 moved VERBATIM from EmbedDrainTurn — same ids, same levels, same
     ///     templates. The whole block moves because splitting it would leave two overlapping
     ///     owners, which EventIdBlocks_DoNotInterleaveBetweenOwners forbids (LANE P4).
     /// </summary>

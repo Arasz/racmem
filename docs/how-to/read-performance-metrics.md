@@ -76,6 +76,9 @@ A few things worth knowing before reading a report:
     bytes and pause time are totals since the server started. On Windows also
     `process.io.read_bytes`, `read_operations`, `write_bytes` and `write_operations`, which count reads
     that the file cache served.
+  - `scheduler.<topic>.lag` under `__self_metrics__`: 1 while a background topic still has a request after a turn,
+    else 0. For `scheduler.embed.drain.lag` it is the rows still to embed, and 0 when the topic is empty.
+    No row means nothing waited.
   - `job.<name>.duration_ms` on every completed maintenance-job run, `job.<name>.rows` for a job
     that reports an outstanding-row count (#477) — `<name>` is dynamic (one per job).
   - `drain.<memory|code>.rows` and `drain.<memory|code>.duration_ms` for an embed-drain pass

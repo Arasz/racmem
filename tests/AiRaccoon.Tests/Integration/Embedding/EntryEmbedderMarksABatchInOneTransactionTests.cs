@@ -65,7 +65,7 @@ public sealed class EntryEmbedderMarksABatchInOneTransactionTests : IDisposable
 
         var embedded = await embedder.EmbedPendingBatchAsync(connection, ids.Count, ct);
 
-        embedded.ShouldBe(ids.Count - 1);
+        embedded.Embedded.ShouldBe(ids.Count - 1);
         (await EmbedStateAsync(connection, ids[0], ct)).ShouldBe("embedded",
             "batch 1 committed on its own before batch 2 ever started");
         (await EmbedStateAsync(connection, ids[31], ct)).ShouldBe("embedded",

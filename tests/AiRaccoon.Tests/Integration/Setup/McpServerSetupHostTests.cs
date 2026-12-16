@@ -1,14 +1,19 @@
+using AiRaccoon.Core.Memory;
 using System.Reflection;
 using AiRaccoon.Hosting.Common;
 using AiRaccoon.Hosting.Watchdog;
 using AiRaccoon.Infrastructure.Degradation;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Extraction;
+using AiRaccoon.Infrastructure.Embedding;
 using AiRaccoon.Infrastructure.Maintenance;
 using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Setup;
 using AiRaccoon.Setup.Extensions;
 using AiRaccoon.Tests.TestHelpers;
+using AiRaccoon.Infrastructure.Logging;
 using AiRaccoon.Infrastructure.Metrics;
+using AiRaccoon.Tests.Unit.Observability;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.Extensions.DependencyInjection;
@@ -140,33 +145,82 @@ public class McpServerSetupHostTests : IAsyncLifetime
         host.Services.GetService<IRuntimeSampler>().ShouldBeOfType<RuntimeMetricsSampler>();
     }
 
-    /// <summary>
-    ///     The long-lived inversion (P2/ADR-0020): the sole host is always long-lived, so the
-    ///     extraction loop is always registered — the deleted StdioOnlyHost_DoesNotRegister test
-    ///     asserted the opposite for a host shape that no longer exists.
-    /// </summary>
     [RetryFact]
-    public void HttpHost_RegistersTheExtractionHostedService()
+    public void HttpHost_PutsEveryLaneTurnOnALane()
     {
         using var lease = LoopbackPort.Reserve();
         var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
 
-        host.Services.GetServices<IHostedService>()
-            .ShouldContain(service => service is ExtractionHostedService);
+        var turns = ProductAssemblies.All().SelectMany(a => a.GetTypes())
+            .Count(t => t is { IsAbstract: false, IsInterface: false } && typeof(ILaneTurn).IsAssignableFrom(t));
+        var lanes = host.Services.GetRequiredService<ExecutorLanes>();
+
+        (lanes.Embedding.Count + lanes.Other.Count).ShouldBe(turns);
+        host.Services.GetServices<IHostedService>().OfType<Executor>().ShouldHaveSingleItem();
     }
 
-    /// <summary>
-    ///     Same inversion for the sweep loop: always registered on the sole host; the deleted
-    ///     StdioOnlyHost_DoesNotRegister twin is its red-first predecessor.
-    /// </summary>
     [RetryFact]
-    public void HttpHost_RegistersTheSweepHostedService()
+    public void HttpHost_GivesBothVacuumJobsTheAdmissionLaneOneUses()
     {
         using var lease = LoopbackPort.Reserve();
         var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
 
-        host.Services.GetServices<IHostedService>()
-            .ShouldContain(service => service is SweepHostedService);
+        var admission = host.Services.GetRequiredService<ExecutorLanes>().Admission.ShouldNotBeNull();
+        var jobs = host.Services.GetRequiredService<IReadOnlyList<IMaintenanceJob>>();
+
+        jobs.OfType<VacuumJob>().ShouldHaveSingleItem().Admission.ShouldBeSameAs(admission);
+        jobs.OfType<Vec0ReclaimJob>().ShouldHaveSingleItem().Admission.ShouldBeSameAs(admission);
+    }
+
+    [RetryFact]
+    public void HttpHost_EveryJobThatRewritesEntries_DeclaresIt()
+    {
+        using var lease = LoopbackPort.Reserve();
+        var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
+
+        var declared = host.Services.GetRequiredService<IReadOnlyList<IMaintenanceJob>>()
+            .Where(job => job.RewritesEntries).Select(job => job.GetType());
+
+        declared.ShouldBe(
+        [
+            typeof(ChunkBackfillJob), typeof(NoteChunkOrderRepairJob), typeof(ChunkBoundaryRepairJob),
+            typeof(ChunkIndexRepairJob), typeof(ReingestRepairJob), typeof(ProjectIdsRepairJob)
+        ], ignoreOrder: true);
+    }
+
+    [RetryFact]
+    public async Task HttpHost_AppliesBothConfiguredBufferCapacities_AtStart()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var lease = LoopbackPort.Reserve();
+        using (var seed = (WebApplication)McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port)))
+        {
+            await seed.Services.GetRequiredService<ISettingsStore>()
+                .SetSettingAsync(LogConfigKeys.BufferCapacityGlobal, "4096", ct);
+            await seed.Services.GetRequiredService<ISettingsStore>()
+                .SetSettingAsync(MetricsConfigKeys.BufferCapacityGlobal, "17", ct);
+        }
+
+        using var host = (WebApplication)McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
+        lease.Dispose();
+        await host.StartAsync(ct);
+
+        host.Services.GetRequiredService<ILogBuffer>().Capacity.ShouldBe(4096);
+        host.Services.GetRequiredService<IMeasurementBuffer>().Capacity.ShouldBe(17);
+        await host.StopAsync(ct);
+    }
+
+    [RetryFact]
+    public void HttpHost_RunsBothFlushesOnTheOtherLane()
+    {
+        using var lease = LoopbackPort.Reserve();
+        var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
+
+        host.Services.GetRequiredService<ExecutorLanes>().Other
+            .ShouldContain(topic => topic.RequestType == typeof(LogFlushRequest));
+        host.Services.GetRequiredService<ExecutorLanes>().Other
+            .ShouldContain(topic => topic.RequestType == typeof(MetricsFlushRequest));
+        host.Services.GetServices<IHostedService>().ShouldContain(service => service is FlushLifecycleService);
     }
 
     [RetryFact]

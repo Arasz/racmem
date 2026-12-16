@@ -28,7 +28,7 @@ public sealed class MeasurementBuffer(int capacity) : IMeasurementBuffer
 
     public bool TryEnqueue(Measurement measurement) => _pump.TryEnqueue(measurement);
 
-    public IReadOnlyList<Measurement> DrainAll() => _pump.DrainUpTo(int.MaxValue);
+    public IReadOnlyList<Measurement> DrainUpTo(int budget) => _pump.DrainUpTo(budget);
 
     public void ApplyCapacity(int capacity)
     {

@@ -1,3 +1,4 @@
+using AiRaccoon.Core.EventPump;
 using System.Reflection;
 using System.Text.Json;
 using AiRaccoon.Access;
@@ -129,7 +130,8 @@ public sealed class SearchMetricsIsolationTests : IDisposable
         var correlationId = envelope.Meta.CorrelationId.ShouldNotBeNull();
 
         var flusher = new MetricsFlusher(_buffer, _metricsStore, new InMemorySettings(), new FakeTimeProvider(FixedNow),
-            TestTelemetry.None, NullLogger<MetricsFlusher>.Instance);
+            TestTelemetry.None, new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
+            NullLogger<MetricsFlusher>.Instance);
         await flusher.FlushOnceAsync(TestContext.Current.CancellationToken);
 
         await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
@@ -164,7 +166,8 @@ public sealed class SearchMetricsIsolationTests : IDisposable
         firstCorrelationId.ShouldNotBe(secondCorrelationId, "two genuinely separate runs, not one call counted twice");
 
         var flusher = new MetricsFlusher(_buffer, _metricsStore, new InMemorySettings(), new FakeTimeProvider(FixedNow),
-            TestTelemetry.None, NullLogger<MetricsFlusher>.Instance);
+            TestTelemetry.None, new EventPump<MetricsFlushRequest>(new PumpTopic(1, 1, true)),
+            NullLogger<MetricsFlusher>.Instance);
         await flusher.FlushOnceAsync(TestContext.Current.CancellationToken);
 
         await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);

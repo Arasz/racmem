@@ -17,11 +17,11 @@ namespace AiRaccoon.Tests.Integration.Maintenance;
 ///     rows left by a write, a watch digest, or a repair (e.g. `repair reingest --apply`) —
 ///     modelled directly on <see cref="ModelMigrationJob" />: <see cref="PendingEmbedJob.HasWorkAsync" />
 ///     is the only gate, so it is picked up by the maintenance loop's startup pass and every 15s
-///     on-demand poll after that (<see cref="BankMaintenanceHostedService.OnDemandPollInterval" />),
+///     on-demand poll after that (<see cref="MaintenancePollTask.Interval" />),
 ///     never waiting for the heavy pass's own (default 60-minute) cadence.
 ///     <para>
 ///         WP11-B2: <see cref="PendingEmbedJob.RunAsync" /> no longer embeds — it signals the embed
-///         topic's single consumer (<see cref="EmbedDrainService" />). The rows-per-run bound and
+///         topic's single consumer (<see cref="EmbedDrainTurn" />). The rows-per-run bound and
 ///         the actual pending-&gt;embedded transition are that consumer's own tests now
 ///         (EmbedDrainServiceTests); this file keeps only what <see cref="PendingEmbedJob" /> itself
 ///         still owns: due-ness and the enqueue.

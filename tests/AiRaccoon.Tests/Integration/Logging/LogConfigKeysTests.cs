@@ -15,11 +15,11 @@ namespace AiRaccoon.Tests.Integration.Logging;
 public sealed class LogConfigKeysTests
 {
     [RetryFact]
-    public void BufferCapacity_DefaultSitsUnderItsCeiling()
+    public void BufferCapacity_DefaultIsItsCeiling()
     {
-        LogConfigKeys.DefaultBufferCapacity.ShouldBe(2_048);
+        LogConfigKeys.DefaultBufferCapacity.ShouldBe(16_384);
         LogConfigKeys.MaxBufferCapacity.ShouldBe(16_384);
-        LogConfigKeys.DefaultBufferCapacity.ShouldBeLessThan(LogConfigKeys.MaxBufferCapacity);
+        LogConfigKeys.DefaultBufferCapacity.ShouldBeLessThanOrEqualTo(LogConfigKeys.MaxBufferCapacity);
     }
 
     [RetryTheory]

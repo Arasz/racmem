@@ -11,6 +11,11 @@ namespace AiRaccoon.Infrastructure.Maintenance;
 /// <summary>What one pass of the runner did, per job.</summary>
 public sealed record MaintenanceJobOutcome(string Name, bool Ran, string? Error, bool CreatedWork = false);
 
+/// <summary>The jobs that are due, in list order, and the ones whose due-check failed.</summary>
+public sealed record MaintenanceDue(
+    IReadOnlyList<IMaintenanceJob> Jobs,
+    IReadOnlyList<MaintenanceJobOutcome> CheckFailures);
+
 /// <summary>
 ///     Runs the due maintenance jobs and records each run in the bank (ADR-0070).
 ///     <para>
@@ -25,94 +30,133 @@ public sealed partial class MaintenanceJobRunner(
     IMeasurementRecorder measurements,
     ILogger<MaintenanceJobRunner> logger)
 {
-    public async Task<IReadOnlyList<MaintenanceJobOutcome>> RunDueAsync(SqliteConnection connection,
+    /// <summary>Asks every job whether it is due and runs none of them.</summary>
+    public async Task<MaintenanceDue> FindDueAsync(SqliteConnection connection,
         IReadOnlyList<IMaintenanceJob> jobs, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(jobs);
 
         var now = timeProvider.GetUtcNow();
-        var outcomes = new List<MaintenanceJobOutcome>(jobs.Count);
+        var due = new List<IMaintenanceJob>();
+        var failures = new List<MaintenanceJobOutcome>();
         foreach (var job in jobs)
         {
-            bool due;
-            try
+            var check = await CheckAsync(connection, job, now, cancellationToken);
+            if (check.Failure is not null)
             {
-                if (job is VacuumJob vacuum)
-                {
-                    // The only job whose cadence is user-configurable; read it before asking for
-                    // Interval. Reads the same connection as the ledger SELECT below, so it shares
-                    // the same guard: a broken settings read must not stop the pass either.
-                    await vacuum.RefreshIntervalAsync(connection, cancellationToken);
-                }
-
-                var lastRun = await connection.ExecuteScalarAsync<long?>(new CommandDefinition(
-                    "SELECT last_run_at FROM maintenance_jobs WHERE name = @name",
-                    new { name = job.Name }, cancellationToken: cancellationToken));
-
-                // On-demand due-ness (ADR-0076) is independent of the clock-gated IsDue check below —
-                // it exists precisely so a job like ModelMigrationJob isn't run-once by the ledger stamp
-                // every success writes. Checked first since it is the cheaper of the two most passes.
-                due = await job.HasWorkAsync(connection, cancellationToken)
-                      || IsDue(job, lastRun, now);
+                failures.Add(check.Failure);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            else if (check.Due)
             {
-                // A broken due-ness check must not stop the pass: it happened before the
-                // run try/catch below, so an uncaught throw here used to skip every job
-                // registered after it. No ledger write happens either way, so it retries
-                // next pass — same semantics as a failed RunAsync.
-                //
-                // ADR-0116: this one cause is already being resolved on its own — InstallWatchdog
-                // is shutting the process down — so it stays quiet (Debug) instead of repeating the
-                // generic Warning every ~15s poll in the meantime.
-                if (ex is BundledModelInstallReplacedException)
-                {
-                    Log.JobCheckSkippedInstallReplaced(logger, job.DisplayName, job.Name);
-                }
-                else
-                {
-                    Log.JobCheckFailed(logger, job.DisplayName, job.Name, ex);
-                }
-
-                outcomes.Add(new MaintenanceJobOutcome(job.Name, false, ex.Message));
-                continue;
+                due.Add(job);
             }
-
-            if (!due)
-            {
-                outcomes.Add(new MaintenanceJobOutcome(job.Name, false, null));
-                continue;
-            }
-
-            var started = Stopwatch.GetTimestamp();
-            bool createdWork;
-            try
-            {
-                createdWork = await job.RunAsync(connection, cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // One job's failure must not stop the rest, and must not stamp the ledger: an
-                // unstamped job retries next pass, which is the behaviour a transient lock wants.
-                Log.JobFailed(logger, job.DisplayName, job.Name, ex);
-                outcomes.Add(new MaintenanceJobOutcome(job.Name, false, ex.Message));
-                continue;
-            }
-
-            await connection.ExecuteAsync(new CommandDefinition(
-                """
-                INSERT INTO maintenance_jobs (name, last_run_at, run_count) VALUES (@name, @now, 1)
-                ON CONFLICT(name) DO UPDATE SET last_run_at = @now, run_count = run_count + 1
-                """,
-                new { name = job.Name, now = now.ToUnixTimeSeconds() }, cancellationToken: cancellationToken));
-            var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            Log.JobRan(logger, job.DisplayName, job.Name, elapsedMs);
-            await RecordJobMetricsAsync(connection, job, elapsedMs, now, cancellationToken);
-            outcomes.Add(new MaintenanceJobOutcome(job.Name, true, null, createdWork));
         }
 
-        return outcomes;
+        return new MaintenanceDue(due, failures);
+    }
+
+    /// <summary>Runs one job and stamps the ledger; a failed or cancelled run leaves no stamp.</summary>
+    public Task<MaintenanceJobOutcome> RunJobAsync(SqliteConnection connection, IMaintenanceJob job,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(job);
+
+        return RunJobAsync(connection, job, timeProvider.GetUtcNow(), cancellationToken);
+    }
+
+    /// <summary>Asks one job for work on demand, ignoring its ledger; a failed check counts as none.</summary>
+    public async Task<(bool HasWork, MaintenanceJobOutcome? Failure)> AskForWorkAsync(SqliteConnection connection,
+        IMaintenanceJob job, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(job);
+
+        try
+        {
+            return (await job.HasWorkAsync(connection, cancellationToken), null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return (false, CheckFailed(job, ex));
+        }
+    }
+
+    private async Task<(bool Due, MaintenanceJobOutcome? Failure)> CheckAsync(SqliteConnection connection,
+        IMaintenanceJob job, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Reads the ledger's connection, so a broken settings read fails this job only.
+            await job.RefreshIntervalAsync(connection, cancellationToken);
+
+            var lastRun = await connection.ExecuteScalarAsync<long?>(new CommandDefinition(
+                "SELECT last_run_at FROM maintenance_jobs WHERE name = @name",
+                new { name = job.Name }, cancellationToken: cancellationToken));
+
+            // On-demand due-ness (ADR-0076) is independent of the clock-gated IsDue check below —
+            // it exists precisely so a job like ModelMigrationJob isn't run-once by the ledger stamp
+            // every success writes. Checked first since it is the cheaper of the two most passes.
+            var due = await job.HasWorkAsync(connection, cancellationToken)
+                  || IsDue(job, lastRun, now);
+            return (due, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return (false, CheckFailed(job, ex));
+        }
+    }
+
+    private MaintenanceJobOutcome CheckFailed(IMaintenanceJob job, Exception ex)
+    {
+        // A broken due-ness check must not stop the pass: it happened before the
+        // run try/catch below, so an uncaught throw here used to skip every job
+        // registered after it. No ledger write happens either way, so it retries
+        // next pass — same semantics as a failed RunAsync.
+        //
+        // ADR-0116: this one cause is already being resolved on its own — InstallWatchdog
+        // is shutting the process down — so it stays quiet (Debug) instead of repeating the
+        // generic Warning every ~15s poll in the meantime.
+        if (ex is BundledModelInstallReplacedException)
+        {
+            Log.JobCheckSkippedInstallReplaced(logger, job.DisplayName, job.Name);
+        }
+        else
+        {
+            Log.JobCheckFailed(logger, job.DisplayName, job.Name, ex);
+        }
+
+        return new MaintenanceJobOutcome(job.Name, false, ex.Message);
+    }
+
+    private async Task<MaintenanceJobOutcome> RunJobAsync(SqliteConnection connection, IMaintenanceJob job,
+        DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        bool createdWork;
+        try
+        {
+            createdWork = await job.RunAsync(connection, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // One job's failure must not stop the rest, and must not stamp the ledger: an
+            // unstamped job retries next pass, which is the behaviour a transient lock wants.
+            Log.JobFailed(logger, job.DisplayName, job.Name, ex);
+            return new MaintenanceJobOutcome(job.Name, false, ex.Message);
+        }
+
+        await connection.ExecuteAsync(new CommandDefinition(
+            """
+            INSERT INTO maintenance_jobs (name, last_run_at, run_count) VALUES (@name, @now, 1)
+            ON CONFLICT(name) DO UPDATE SET last_run_at = @now, run_count = run_count + 1
+            """,
+            new { name = job.Name, now = now.ToUnixTimeSeconds() }, cancellationToken: cancellationToken));
+        var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        Log.JobRan(logger, job.DisplayName, job.Name, elapsedMs);
+        await RecordJobMetricsAsync(connection, job, elapsedMs, now, cancellationToken);
+        return new MaintenanceJobOutcome(job.Name, true, null, createdWork);
     }
 
     /// <summary>

@@ -214,7 +214,7 @@ public sealed class VecDimensionReconcileAtStartTests : IDisposable
         public Task<int> EmbedPendingAsync(SqliteConnection connection, string projectId, int? limit,
             CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        public Task<int> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
+        public Task<EmbedBatch> EmbedPendingBatchAsync(SqliteConnection connection, int limit,
             CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<QueryVector> EmbedQueryAsync(SqliteConnection connection, string query,
