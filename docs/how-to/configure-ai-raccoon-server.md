@@ -14,14 +14,23 @@ AiRaccoon stores settings directly in the SQLite `memory.db` settings table. Env
 |---|---|---|
 | `AIRACCOON_DB_PASSPHRASE` | Passphrase for page-level SQLite3MC encryption | `(unset - plaintext)` |
 | `AIRACCOON_LOG_LEVEL` | Floor for the console, and for the quiet-mode file log under `--quiet`, when `--log-level` is absent (`trace`, `debug`, `information`, `warning`, `error`, `critical`) | `warning` |
+| `AIRACCOON_DATA_ROOT` | Directory for `memory.db` and state when `--data-root` is absent; use an absolute path | `~/.ai-raccoon` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Endpoint for OTLP metrics and trace export | `(unset - disabled)` |
+
+An app that you start from the macOS Dock or Finder does not read `~/.zshrc`. Set
+`AIRACCOON_DATA_ROOT` in that MCP client's `env` block too. If you do not, your shell and the client
+use different banks.
+
+For a new directory, run `racmem serve` once to create the bank. For project scope, run
+`racmem --install-scope project serve`. The bare launch and the commands that go through the server do
+not create a bank in a custom directory. The `encryption` commands can create one.
 
 ### Launch flags
 
 | Flag | Description | Allowed Values | Default |
 |---|---|---|---|
 | `--transport` | Communication transport | `proxy`, `http` (`stdio` and `https` were removed, see below) | `proxy` |
-| `--data-root <path>` | Directory for `memory.db` and state | Any valid directory path | `~/.ai-raccoon` |
+| `--data-root <path>` | Directory for `memory.db` and state | Any valid directory path | `~/.ai-raccoon`, from `AIRACCOON_DATA_ROOT` when the flag is absent |
 | `--install-scope` | Scope partition for database storage | `user`, `project` | `user` |
 | `--port <n>` | HTTP listen port for serve mode | `1-65535` (`0` for random free port) | `7721` |
 | `--quiet` | Send the serve host's log to a file beside the bank instead of stdout/stderr | flag | off |

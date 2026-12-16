@@ -18,7 +18,7 @@ proxy; full servers come only from `serve`).
 | Option | Values | Default |
 |---|---|---|
 | `--transport` | `proxy`, `http` | `proxy` |
-| `--data-root <path>` | any path (`~` expanded); must precede the verb | `~/.ai-raccoon` |
+| `--data-root <path>` | any path (`~` expanded); must precede the verb | `~/.ai-raccoon`, from `AIRACCOON_DATA_ROOT` when the flag is absent |
 | `--install-scope` | `user`, `project`; must precede the verb | `user` |
 | `--quiet` | flag | off |
 | `--log-level <level>` (before the verb) | `trace`, `debug`, `information`, `warning`, `error`, `critical`; the console's floor, and the quiet-mode file log's floor under `--quiet` | `warning` when neither the flag nor `AIRACCOON_LOG_LEVEL` names a level (`AIRACCOON_LOG_LEVEL` applies when the flag is absent) |

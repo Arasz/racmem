@@ -17,6 +17,11 @@
                     "name": "AIRACCOON_DB_PASSPHRASE",
                     "description": "Passphrase for the encrypted memory bank",
                     "isSecret": true
+                },
+                {
+                    "name": "AIRACCOON_DATA_ROOT",
+                    "description": "Bank data root directory; --data-root overrides it",
+                    "isSecret": false
                 }
             ]
         }
