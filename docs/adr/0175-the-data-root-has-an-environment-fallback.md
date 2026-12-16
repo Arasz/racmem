@@ -25,4 +25,5 @@ boot parameter; settings stay in the settings table.
 - A spawned backend gets `--data-root` from its parent, so parent and backend use one bank.
 - A process that does not inherit the variable uses the default root. macOS applications started from
   the Dock or Finder do not read shell profiles.
-- An environment root with no bank is treated as a custom root: verbs do not create a bank there.
+- An environment root with no bank is treated as a custom root: the bare launch and the verbs do not
+  create a bank there. Run `racmem serve` once first.
