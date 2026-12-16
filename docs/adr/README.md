@@ -207,6 +207,7 @@ has every name; the records keep theirs, because a record is frozen.
 | [0170 — The pending-row polls name their index](0170-the-pending-row-polls-name-their-index.md) | The two 15 s pending-row checks use `INDEXED BY` on the `embed_state` index, because after `ANALYZE` the planner scanned the whole table. Ships 6.0.7 | — |
 | [0171 — The source-file lookup has its own index](0171-the-source-file-lookup-has-its-own-index.md) | A partial index on `entries(source_file)` replaces a full scan on every digest and memory write. Ships 6.0.8 | — |
 | [0172 — The server persists its own runtime metrics](0172-the-server-persists-its-own-runtime-metrics.md) | CPU time, memory, GC, thread pool and, on Windows, process I/O go into the bank each flush tick. Ships 6.0.9 | — |
+| [0175 — The data root has an environment fallback](0175-the-data-root-has-an-environment-fallback.md) | `--data-root`, then `AIRACCOON_DATA_ROOT`, then `~/.ai-raccoon`. Ships 6.2.0 | — |
 
 ## Numbers never used
 
@@ -214,3 +215,5 @@ has every name; the records keep theirs, because a record is frozen.
 |---|---|
 | 0028 | Skipped when 0029 was written; no document ever occupied it and nothing references it. Recorded so the numbering gate can tell a deliberate skip from a lost file. |
 | 0138 | Claimed by a search-scope record that has not landed on this branch; the number is reserved so a second record cannot take it. Delete this row when that record lands. |
+| 0173 | Claimed by the background-scheduler change on an open branch; the number is reserved so a second record cannot take it. Delete this row when that record lands. |
+| 0174 | Claimed by the background-scheduler change on an open branch; the number is reserved so a second record cannot take it. Delete this row when that record lands. |

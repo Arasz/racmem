@@ -38,7 +38,7 @@ internal static class BankPresenceGuard
 
         var scope = options.Scope == InstallScope.Project ? " --install-scope project" : "";
         throw new BankMissingException(
-            $"ai-raccoon: no bank exists at '{bankPath}' — create it with '{ToolName.Command} --data-root {options.DataRoot}{scope} serve', or check --data-root for a typo");
+            $"ai-raccoon: no bank exists at '{bankPath}' — create it with '{ToolName.Command} --data-root {options.DataRoot}{scope} serve', or check --data-root and AIRACCOON_DATA_ROOT for a typo");
     }
 
     /// <summary>

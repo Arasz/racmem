@@ -23,7 +23,7 @@ internal static class CliArgs
     internal static readonly ParserConfiguration ParserConfiguration = new() { EnablePosixBundling = true };
 
     /// <summary>Parses args; never writes anything (stdout stays reserved for the stdio protocol).</summary>
-    internal static bool TryParse(string[] args, out CliInput? result)
+    internal static bool TryParse(string[] args, out CliInput? result, Func<string, string?>? readEnvironment = null)
     {
         var fullRoot = CliCommandTree.BuildFullRootCommand();
         var parseResult = fullRoot.Parse(args, ParserConfiguration);
@@ -38,7 +38,8 @@ internal static class CliArgs
 
         var commandPath = CommandPathOf(parseResult);
         var logLevel = ResolveLogLevel(parseResult, errors);
-        var optionReadResult = ReadRootOptions(parseResult, logLevel.Level);
+        var environmentDataRoot = (readEnvironment ?? Environment.GetEnvironmentVariable)(DataRootSetting.EnvironmentVariable);
+        var optionReadResult = ReadRootOptions(parseResult, logLevel.Level, environmentDataRoot);
         if (!showHelp && !showVersion)
         {
             AppendTransportRemovalHint(args, errors);
@@ -220,11 +221,11 @@ internal static class CliArgs
         return path.Count <= 1 ? [] : [.. path.Skip(1)];
     }
 
-    private static OptionReadResult<RootCliOptions> ReadRootOptions(ParseResult result, LogLevel? logLevel) =>
+    private static OptionReadResult<RootCliOptions> ReadRootOptions(ParseResult result, LogLevel? logLevel, string? environmentDataRoot) =>
         result.ReadOptions((parseResult, collectedErrors) => new RootCliOptions
         {
             Transport = parseResult.ReadOption("--transport", DefaultOptions.Transport, collectedErrors),
-            DataRoot = parseResult.ReadOption("--data-root", DefaultOptions.DataRoot, collectedErrors),
+            DataRoot = DataRootSetting.Resolve(parseResult.ReadOption<string?>("--data-root", null, collectedErrors), environmentDataRoot),
             InstallScope = parseResult.ReadOption("--install-scope", DefaultOptions.InstallScope, collectedErrors),
             Port = parseResult.ReadOption("--port", DefaultOptions.Port, collectedErrors),
             IsPortExplicit = parseResult.GetResult("--port") is OptionResult { Tokens.Count: > 0 },
