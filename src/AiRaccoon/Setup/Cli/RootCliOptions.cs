@@ -2,7 +2,7 @@ using AiRaccoon.Infrastructure.Options;
 
 namespace AiRaccoon.Setup.Cli;
 
-/// <summary>Launch identity only: 3 nullable properties (null means the option was not given) plus the port.</summary>
+/// <summary>Launch identity resolved from flags and their environment fallbacks.</summary>
 public sealed record RootCliOptions
 {
     public static readonly RootCliOptions Null = new()

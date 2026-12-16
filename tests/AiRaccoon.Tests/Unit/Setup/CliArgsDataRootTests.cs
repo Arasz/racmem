@@ -17,7 +17,7 @@ public class CliArgsDataRootTests
     {
         CliArgs.TryParse(args, out var parsed, name => name == "AIRACCOON_DATA_ROOT" ? environment : null)
             .ShouldBeTrue();
-        return parsed!.ServerConfig.Options.DataRoot;
+        return parsed!.Options.DataRoot;
     }
 
     [Fact]
@@ -39,7 +39,14 @@ public class CliArgsDataRootTests
     [Fact]
     public void BlankFlagFallsThroughToEnvironment() => DataRootFor("/from-env", "--data-root", "").ShouldBe("/from-env");
 
+    private static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
     [Fact]
-    public void TildeInEnvironmentValueExpands() =>
-        DataRootFor("~/bank").ShouldBe(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "bank"));
+    public void TildeInEnvironmentValueExpands() => DataRootFor("~/bank").ShouldBe(Path.Combine(Home, "bank"));
+
+    [Fact]
+    public void TildeInFlagValueExpands() => DataRootFor(null, "--data-root", "~/x").ShouldBe(Path.Combine(Home, "x"));
+
+    [Fact]
+    public void BareTildeExpandsToHome() => DataRootFor("~").ShouldBe(Home);
 }

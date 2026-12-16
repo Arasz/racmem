@@ -22,6 +22,7 @@ boot parameter; settings stay in the settings table.
 
 ## Consequences
 
+- The parser expands the resolved root once; every consumer reads `RootCliOptions.DataRoot`.
 - A spawned backend gets `--data-root` from its parent, so parent and backend use one bank.
 - A process that does not inherit the variable uses the default root. macOS applications started from
   the Dock or Finder do not read shell profiles.

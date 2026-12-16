@@ -66,24 +66,6 @@ public class ServerConfigTests
     }
 
     [Fact]
-    public void ToServerConfig_ExpandsTildeInDataRoot()
-    {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
-        var config = Cli(dataRoot: "~/x").ToServerConfig();
-
-        config.Options.DataRoot.ShouldBe(Path.Combine(home, "x"));
-    }
-
-    [Fact]
-    public void ToServerConfig_WhitespaceDataRoot_FallsBackToDefault()
-    {
-        var config = Cli(dataRoot: " ").ToServerConfig();
-
-        config.Options.DataRoot.ShouldBe(DefaultOptions.DataRoot);
-    }
-
-    [Fact]
     public void ToServerConfig_AppliesPortFromFlag()
     {
         Cli(port: 7721, isPortExplicit: true).ToServerConfig().Port.ShouldBe(7721);

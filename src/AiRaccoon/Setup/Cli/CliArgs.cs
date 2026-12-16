@@ -225,7 +225,8 @@ internal static class CliArgs
         result.ReadOptions((parseResult, collectedErrors) => new RootCliOptions
         {
             Transport = parseResult.ReadOption("--transport", DefaultOptions.Transport, collectedErrors),
-            DataRoot = DataRootSetting.Resolve(parseResult.ReadOption<string?>("--data-root", null, collectedErrors), environmentDataRoot),
+            DataRoot = DataRootSetting.Resolve(parseResult.ReadOption<string?>("--data-root", null, collectedErrors), environmentDataRoot,
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
             InstallScope = parseResult.ReadOption("--install-scope", DefaultOptions.InstallScope, collectedErrors),
             Port = parseResult.ReadOption("--port", DefaultOptions.Port, collectedErrors),
             IsPortExplicit = parseResult.GetResult("--port") is OptionResult { Tokens.Count: > 0 },

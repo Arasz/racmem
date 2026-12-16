@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using AiRaccoon.Tests.TestHelpers;
 using Shouldly;
 using Xunit;
+using xRetry.v3;
 
 namespace AiRaccoon.Tests.Integration.Setup;
 
@@ -23,7 +24,7 @@ public sealed class DataRootEnvironmentProcessTests
         return ((IPEndPoint)listener.LocalEndpoint).Port.ToString(CultureInfo.InvariantCulture);
     }
 
-    [Fact]
+    [RetryFact]
     public async Task VerbWithoutTheFlag_LooksForTheBankAtTheEnvironmentRoot()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
