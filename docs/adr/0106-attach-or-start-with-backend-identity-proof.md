@@ -134,7 +134,9 @@ The guard covers the client auto-launch paths only — the proxy's backend acqui
 When no bank file exists at the resolved path, the acquire refuses before starting anything and exits
 `ExitCode.NoBank` (22), the code `doctor` already uses for a missing bank. The exemption is by **path
 identity**, not by which flag was typed: a resolved data root equal to the default root keeps today's
-bootstrap. `serve`, `serve --restart`, `encryption` and `doctor` are exempt unconditionally.
+bootstrap. `serve`, `serve --restart`, `encryption` and `doctor` are exempt unconditionally. Amended by
+[ADR-0175](0175-the-data-root-has-an-environment-fallback.md): `encryption list` and `encryption unset`
+now run the check when no encryption sidecar exists.
 Unparseable arguments (including a stray `--attach`) exit 9 (`FailedToParseCliArgs`);
 `InvalidArgument` (15) stays reserved for semantic validation. The split is by parse-error kind:
 an error on a command (unrecognized token, missing subcommand) is 9; an error on an option or
