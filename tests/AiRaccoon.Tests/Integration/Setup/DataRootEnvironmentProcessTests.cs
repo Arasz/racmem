@@ -12,6 +12,7 @@ namespace AiRaccoon.Tests.Integration.Setup;
 /// <summary>
 ///     The built binary reads <c>AIRACCOON_DATA_ROOT</c> from its process environment. The variable is
 ///     set on the child only; HOME is sandboxed so a regression cannot reach the developer's bank.
+///     Skipped on Windows, where the profile cannot be sandboxed this way.
 /// </summary>
 [Trait(TestCategories.Category, TestCategories.Integration)]
 [Trait(TestCategories.Speed, TestCategories.Slow)]
@@ -27,6 +28,8 @@ public sealed class DataRootEnvironmentProcessTests
     [RetryFact]
     public async Task VerbWithoutTheFlag_LooksForTheBankAtTheEnvironmentRoot()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(),
+            "Windows resolves the user profile without USERPROFILE, so the default bank cannot be sandboxed");
         var cancellationToken = TestContext.Current.CancellationToken;
         var parent = TestData.CreateTempRoot("data-root-env");
         var root = Path.Combine(parent, "from-env");
@@ -43,7 +46,6 @@ public sealed class DataRootEnvironmentProcessTests
 
         startInfo.Environment["AIRACCOON_DATA_ROOT"] = root;
         startInfo.Environment["HOME"] = parent;
-        startInfo.Environment["USERPROFILE"] = parent;
 
         using var process = Process.Start(startInfo)!;
         try

@@ -21,8 +21,9 @@ An app that you start from the macOS Dock or Finder does not read `~/.zshrc`. Se
 `AIRACCOON_DATA_ROOT` in that MCP client's `env` block too. If you do not, your shell and the client
 use different banks.
 
-For a new directory, run `racmem serve` once to create the bank. The bare launch and the other
-commands do not create a bank in a custom directory.
+For a new directory, run `racmem serve` once to create the bank. For project scope, run
+`racmem --install-scope project serve`. The bare launch and the commands that go through the server do
+not create a bank in a custom directory. The `encryption` commands can create one.
 
 ### Launch flags
 
