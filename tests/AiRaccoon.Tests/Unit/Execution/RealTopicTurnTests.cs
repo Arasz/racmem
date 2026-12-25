@@ -82,6 +82,8 @@ public sealed class RealTopicTurnTests : IDisposable
         _log.Collector.GetSnapshot().ShouldContain(r => r.Id.Id == 1005);
     }
 
+    private Action _requeue = static () => { };
+
     // Each turn takes just under the topic's expected duration, so a shorter expectation shows as 544.
     [Theory]
     [InlineData(Sweep, 59, "scheduler.sweep.lag")]
@@ -99,6 +101,8 @@ public sealed class RealTopicTurnTests : IDisposable
             {
                 advanced = true;
                 _time.Advance(TimeSpan.FromSeconds(seconds));
+                // A request that waits behind the turn is what makes the lag change.
+                _requeue();
             }
 
             return Task.FromResult<string?>(null);
@@ -123,6 +127,7 @@ public sealed class RealTopicTurnTests : IDisposable
             {
                 var pump = TestData.NewRequestPump<SweepRequest>();
                 pump.TryEnqueue(new SweepRequest());
+                _requeue = () => pump.TryEnqueue(new SweepRequest());
                 return new SweepTask(store, new SweepService(store, _time), pump, _time, _measurements,
                     probe.Telemetry, Logger<SweepTask>()).CreateTopic();
             }
@@ -131,6 +136,7 @@ public sealed class RealTopicTurnTests : IDisposable
             {
                 var pump = TestData.NewRequestPump<ExtractionRequest>();
                 pump.TryEnqueue(new ExtractionRequest());
+                _requeue = () => pump.TryEnqueue(new ExtractionRequest());
                 var queue = new FakePromotionQueue();
                 var runner = new SharedExtractionRunner(store, new SharedExtractionService(), queue, _time);
                 return new ExtractionTask(store, runner, queue, pump, _time, _measurements, probe.Telemetry,

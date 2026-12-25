@@ -28,6 +28,8 @@ public sealed partial class LaneTopic<TRequest>(
     // Only the lane that owns this topic reads or writes it.
     private readonly Dictionary<TRequest, int> _failures = [];
 
+    private int _lastLag;
+
     public Type RequestType => typeof(TRequest);
 
     public Task WaitForRequestAsync(CancellationToken cancellationToken) => _pump.WaitForItemAsync(cancellationToken);
@@ -73,8 +75,15 @@ public sealed partial class LaneTopic<TRequest>(
             Log.TurnOverran(logger, name, elapsed.TotalSeconds, expectedDuration.TotalSeconds);
         }
 
-        recorder?.Record(new Measurement($"{MetricsConfigKeys.SchedulerMetricPrefix}{name}.lag", MeasurementKind.Gauge,
-            _pump.QueuedCount > 0 ? 1 : 0, "count", timeProvider.GetUtcNow(), MetricsConfigKeys.SelfMetricsProjectId));
+        var lag = _pump.QueuedCount > 0 ? 1 : 0;
+        if (recorder is null || lag == _lastLag)
+        {
+            return;
+        }
+
+        _lastLag = lag;
+        recorder.Record(new Measurement($"{MetricsConfigKeys.SchedulerMetricPrefix}{name}.lag", MeasurementKind.Gauge,
+            lag, "count", timeProvider.GetUtcNow(), MetricsConfigKeys.SelfMetricsProjectId));
     }
 
     private void Retry(TRequest request, Exception exception)
