@@ -55,62 +55,67 @@ public sealed class CodeIngestor(
         var inserted = 0;
         var hashes = new List<string>(chunks.Count);
 
-        for (var ordinal = 0; ordinal < chunks.Count; ordinal++)
+        foreach (var block in chunks.Index().Chunk(FileIngestor.ChunksPerCommit))
         {
-            var chunk = chunks[ordinal];
-            var hash = ContentHash.Of(normalizedPath, chunk.Text);
-            hashes.Add(hash);
-            var existingId = await connection.ExecuteScalarAsync<long?>(
-                Def(MemorySql.SelectCodeChunkIdByPathAndHash,
-                    new { projectId, path = normalizedPath, hash }, cancellationToken));
-
-            if (existingId is not null)
+            await connection.InWriteTransactionAsync(async () =>
             {
-                // D-E11: refresh the full position (line range + ordinal), not just the ordinal —
-                // for code, the line range IS the retrieval payload.
-                await connection.ExecuteAsync(
-                    Def(MemorySql.UpdateCodeChunkPosition,
-                        new
-                        {
-                            id = existingId.Value,
-                            lineStart = chunk.LineStart,
-                            lineEnd = chunk.LineEnd,
-                            chunkIndex = ordinal,
-                            totalChunks = chunks.Count,
-                            updatedAt = now
-                        }, cancellationToken));
-                continue;
-            }
+                foreach (var (ordinal, chunk) in block)
+                {
+                    var hash = ContentHash.Of(normalizedPath, chunk.Text);
+                    hashes.Add(hash);
+                    var existingId = await connection.ExecuteScalarAsync<long?>(
+                        Def(MemorySql.SelectCodeChunkIdByPathAndHash,
+                            new { projectId, path = normalizedPath, hash }, cancellationToken));
 
-            await connection.ExecuteAsync(
-                Def(MemorySql.InsertCodeEntry,
-                    new
+                    if (existingId is not null)
                     {
-                        hash,
-                        path = normalizedPath,
-                        value = chunk.Text,
-                        sourceFile = normalizedPath,
-                        lineStart = chunk.LineStart,
-                        lineEnd = chunk.LineEnd,
-                        projectId,
-                        createdAt = now,
-                        updatedAt = now,
-                        chunkIndex = ordinal,
-                        totalChunks = chunks.Count,
-                        identifiers = IdentifierSplitter.Identifiers(chunk.Text)
-                    }, cancellationToken));
+                        // D-E11: refresh the full position (line range + ordinal), not just the ordinal —
+                        // for code, the line range IS the retrieval payload.
+                        await connection.ExecuteAsync(
+                            Def(MemorySql.UpdateCodeChunkPosition,
+                                new
+                                {
+                                    id = existingId.Value,
+                                    lineStart = chunk.LineStart,
+                                    lineEnd = chunk.LineEnd,
+                                    chunkIndex = ordinal,
+                                    totalChunks = chunks.Count,
+                                    updatedAt = now
+                                }, cancellationToken));
+                        continue;
+                    }
 
-            // Post-conflict re-read (FileIngestor.cs ~167-184's shape): a concurrent ingest may
-            // have won the ON CONFLICT DO NOTHING race, so re-read rather than trust the insert.
-            var newId = await connection.ExecuteScalarAsync<long?>(
-                Def(MemorySql.SelectCodeChunkIdByPathAndHash,
-                    new { projectId, path = normalizedPath, hash }, cancellationToken));
-            if (newId is null)
-            {
-                continue;
-            }
+                    await connection.ExecuteAsync(
+                        Def(MemorySql.InsertCodeEntry,
+                            new
+                            {
+                                hash,
+                                path = normalizedPath,
+                                value = chunk.Text,
+                                sourceFile = normalizedPath,
+                                lineStart = chunk.LineStart,
+                                lineEnd = chunk.LineEnd,
+                                projectId,
+                                createdAt = now,
+                                updatedAt = now,
+                                chunkIndex = ordinal,
+                                totalChunks = chunks.Count,
+                                identifiers = IdentifierSplitter.Identifiers(chunk.Text)
+                            }, cancellationToken));
 
-            inserted++;
+                    // Post-conflict re-read (FileIngestor.cs ~167-184's shape): a concurrent ingest may
+                    // have won the ON CONFLICT DO NOTHING race, so re-read rather than trust the insert.
+                    var newId = await connection.ExecuteScalarAsync<long?>(
+                        Def(MemorySql.SelectCodeChunkIdByPathAndHash,
+                            new { projectId, path = normalizedPath, hash }, cancellationToken));
+                    if (newId is null)
+                    {
+                        continue;
+                    }
+
+                    inserted++;
+                }
+            }, cancellationToken);
         }
 
         return new CodeIngestResult(inserted > 0 ? 1 : 0, false, hashes);
