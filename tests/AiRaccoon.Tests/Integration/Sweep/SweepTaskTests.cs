@@ -1,3 +1,6 @@
+using NSubstitute;
+using AiRaccoon.Tests.Unit.Sweep;
+using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Access;
 using AiRaccoon.Core.Degradation;
 using AiRaccoon.Core.Memory;
@@ -158,5 +161,61 @@ public sealed class SweepTaskTests : IDisposable
                 Interlocked.Increment(ref _fired);
                 callback(s);
             }, state, dueTime, period);
+    }
+
+    [RetryFact]
+    public async Task AFlush_WaitsForAtMostOneProject()
+    {
+        var lane = new FlushBesideTurns();
+        var (task, pump) = ThreeProjectSweep(projectId =>
+        {
+            lane.Ran.Enqueue(projectId);
+            if (projectId == "p1")
+            {
+                lane.QueueFlush();
+            }
+        });
+        pump.TryEnqueue(new SweepRequest());
+
+        var ran = await lane.RunAsync(task.CreateTopic(), 4, TestContext.Current.CancellationToken);
+
+        ran.ShouldBe(["p1", "flush", "p2", "p3"]);
+    }
+
+    [RetryFact]
+    public async Task AFailedProject_DoesNotStopTheNextOne()
+    {
+        var lane = new FlushBesideTurns();
+        var (task, pump) = ThreeProjectSweep(projectId =>
+        {
+            lane.Ran.Enqueue(projectId);
+            if (projectId == "p1")
+            {
+                throw new InvalidOperationException("p1 fails");
+            }
+        });
+        pump.TryEnqueue(new SweepRequest());
+
+        var ran = await lane.RunAsync(task.CreateTopic(), 3, TestContext.Current.CancellationToken);
+
+        ran.ShouldBe(["p1", "p2", "p3"]);
+    }
+
+    private (SweepTask Task, IEventPump<SweepRequest> Pump) ThreeProjectSweep(Action<string> onSweep)
+    {
+        var store = new FakeSweepStore();
+        store.Projects.Clear();
+        store.Projects.AddRange(["p1", "p2", "p3"]);
+        store.Settings[AccessModePolicy.GlobalSettingKey] = "full";
+        var sweeper = Substitute.For<ISweepService>();
+        sweeper.SweepAsync(Arg.Any<string>(), Arg.Any<double>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                onSweep(call.ArgAt<string>(0));
+                return Task.FromResult(new SweepOutcome([], []));
+            });
+        var pump = TestData.NewRequestPump<SweepRequest>();
+        return (new SweepTask(store, sweeper, pump, _time, NoOpMeasurementRecorder.Instance, _telemetry,
+            new FakeLogger<SweepTask>()), pump);
     }
 }

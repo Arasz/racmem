@@ -318,7 +318,7 @@ public static class TestData
     public static void DeleteTempRoot(string path)
     {
         var delay = DeleteTempRootFirstDelay;
-        for (var attempt = 1;; attempt++)
+        for (var attempt = 1; ; attempt++)
         {
             try
             {
@@ -845,7 +845,13 @@ public sealed class FakeExtractionStore : FakeMemoryStore
             Candidates.GetValueOrDefault(projectId) ?? []);
     }
 
-    public override Task<SharedIndex> GetSharedIndexAsync(CancellationToken cancellationToken = default) => Task.FromResult(Index);
+    public int SharedIndexReads { get; private set; }
+
+    public override Task<SharedIndex> GetSharedIndexAsync(CancellationToken cancellationToken = default)
+    {
+        SharedIndexReads++;
+        return Task.FromResult(Index);
+    }
 
     public override Task<MemoryEntryResult> ShareAsync(string projectId, string hash,
         CancellationToken cancellationToken = default)

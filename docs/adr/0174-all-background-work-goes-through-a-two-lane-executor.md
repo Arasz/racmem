@@ -185,7 +185,8 @@ The cause of the reported 1000 % CPU use is still not proven. This amendment doe
 | Decision items 3 (deferral), 4, 5, and lag on change | built (slice S2) |
 | Item 8, order | built (slice S2), without priority embed (slice S8) |
 | Items 1, 2 | planned, slice S4 |
-| Items 6, 7, one project in each turn | planned, slice S5 |
+| Item 9; the pending-embed drain takes projects in turn | built (slice S5) |
+| Items 6, 7 | planned, slice S5 |
 | Status, failure reports, item 11 | planned, slice S6 |
 | Items 12, 13 | planned, slice S7 |
 | Priority embed topic; 128-row sweep pages; limited extraction read; tool completion contract | planned, slice S8 |
