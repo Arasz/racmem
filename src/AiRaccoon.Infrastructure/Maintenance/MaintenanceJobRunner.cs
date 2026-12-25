@@ -73,6 +73,34 @@ public sealed partial class MaintenanceJobRunner(
         return RunJobAsync(connection, job, timeProvider.GetUtcNow(), cancellationToken);
     }
 
+    /// <summary>
+    ///     Opens the bank for one job's turn. A failed open warns and makes the job wait like a failed run;
+    ///     a job that is waiting gets no connection and no failure.
+    /// </summary>
+    public async Task<(SqliteConnection? Bank, MaintenanceJobOutcome? Failure)> OpenForJobAsync(
+        ISqliteConnectionFactory factory, IMaintenanceJob job, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        ArgumentNullException.ThrowIfNull(job);
+
+        if (_delays.IsWaiting(job.Name))
+        {
+            return (null, null);
+        }
+
+        var generation = _delays.Generation;
+        try
+        {
+            return (await factory.OpenBankAsync(cancellationToken), null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var failure = CheckFailed(job, ex);
+            _delays.Failed(job.Name, generation);
+            return (null, failure);
+        }
+    }
+
     /// <summary>Asks one job for work on demand, ignoring its ledger; a failed check counts as none.</summary>
     public async Task<(bool HasWork, MaintenanceJobOutcome? Failure)> AskForWorkAsync(SqliteConnection connection,
         IMaintenanceJob job, CancellationToken cancellationToken = default)
@@ -180,7 +208,7 @@ public sealed partial class MaintenanceJobRunner(
         {
             JobRetryDelays.Log.StampFailed(logger, job.DisplayName, job.Name, ex);
             _delays.Failed(job.Name, generation);
-            return new MaintenanceJobOutcome(job.Name, false, ex.Message);
+            return new MaintenanceJobOutcome(job.Name, false, ex.Message, createdWork);
         }
 
         _delays.Succeeded(job.Name);

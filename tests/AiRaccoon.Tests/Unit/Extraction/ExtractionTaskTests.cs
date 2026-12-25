@@ -1,3 +1,5 @@
+using NSubstitute;
+using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Observability;
@@ -645,5 +647,102 @@ public sealed class ExtractionTaskTests
         await service.RunOnceAsync(TestContext.Current.CancellationToken);
 
         probe.Passes.ShouldHaveSingleItem().Tags["result"].ShouldBe("success");
+    }
+
+    [Fact]
+    public async Task AFlush_WaitsForAtMostOneProject()
+    {
+        var lane = new FlushBesideTurns();
+        var (store, task, pump) = ThreeProjectExtraction(projectId =>
+        {
+            lane.Record(projectId);
+            if (projectId == "p1")
+            {
+                lane.QueueFlush();
+            }
+        });
+        pump.TryEnqueue(new ExtractionRequest());
+
+        var ran = await lane.RunAsync(task.CreateTopic(), 4, TestContext.Current.CancellationToken);
+
+        ran.ShouldBe(["p1", "flush", "p2", "p3"]);
+        store.SharedIndexReads.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task AFailedProject_DoesNotStopTheNextOne_AndTheIndexIsReadOnce()
+    {
+        var lane = new FlushBesideTurns();
+        var (store, task, pump) = ThreeProjectExtraction(projectId =>
+        {
+            lane.Record(projectId);
+            if (projectId == "p1")
+            {
+                throw new InvalidOperationException("p1 fails");
+            }
+        });
+        pump.TryEnqueue(new ExtractionRequest());
+
+        var ran = await lane.RunAsync(task.CreateTopic(), 3, TestContext.Current.CancellationToken);
+
+        ran.ShouldBe(["p1", "p2", "p3"]);
+        store.SharedIndexReads.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(ExtractionConfigKeys.EnabledGlobal, "false", "p1")]
+    [InlineData(ExtractionConfigKeys.ModeGlobal, "propose", "p1")]
+    public async Task ASettingChangedMidPass_StopsSharingLaterProjects(string key, string value, string shared)
+    {
+        var queue = new FakePromotionQueue();
+        var (store, task, _) = ThreeProjectExtraction(_ => { }, queue);
+        store.Settings[ExtractionConfigKeys.ModeGlobal] = "promote";
+        var ct = TestContext.Current.CancellationToken;
+
+        await task.RunAsync(ct);
+        store.Settings[key] = value;
+        await task.RunAsync(ct);
+        await task.RunAsync(ct);
+
+        queue.PromoteCalls.SelectMany(call => call).ShouldBe([shared]);
+    }
+
+    [Fact]
+    public async Task AThresholdChangedMidPass_AppliesToTheNextProject()
+    {
+        var scores = new List<double?>();
+        var (store, task, _) = ThreeProjectExtraction(_ => { }, onScore: scores.Add);
+        store.Settings[ExtractionConfigKeys.ModeGlobal] = "promote";
+        store.Settings[ExtractionConfigKeys.AutoPromoteThresholdGlobal] = "2";
+        var ct = TestContext.Current.CancellationToken;
+
+        await task.RunAsync(ct);
+        store.Settings[ExtractionConfigKeys.AutoPromoteThresholdGlobal] = "4";
+        await task.RunAsync(ct);
+
+        scores.ShouldBe([2d, 4d]);
+    }
+
+    private static (FakeExtractionStore Store, ExtractionTask Task, IEventPump<ExtractionRequest> Pump)
+        ThreeProjectExtraction(Action<string> onPropose, FakePromotionQueue? queue = null,
+            Action<double?>? onScore = null)
+    {
+        var store = new FakeExtractionStore();
+        store.Projects.Clear();
+        store.Projects.AddRange(["p1", "p2", "p3"]);
+        store.Settings[ExtractionConfigKeys.EnabledGlobal] = "true";
+        var runner = Substitute.For<ISharedExtractionRunner>();
+        runner.ProposeAsync(Arg.Any<string>(), Arg.Any<SharedIndex>(), Arg.Any<bool>(), Arg.Any<int>(),
+                Arg.Any<double?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                onPropose(call.ArgAt<string>(0));
+                onScore?.Invoke(call.ArgAt<double?>(4));
+                return Task.FromResult<IReadOnlyList<ShareCandidate>>([]);
+            });
+        var pump = TestData.NewRequestPump<ExtractionRequest>();
+        return (store, new ExtractionTask(store, runner, queue ?? new FakePromotionQueue(), pump,
+            new FakeTimeProvider(FixedNow), NoOpMeasurementRecorder.Instance, TestTelemetry.None,
+            NullLogger<ExtractionTask>.Instance), pump);
     }
 }

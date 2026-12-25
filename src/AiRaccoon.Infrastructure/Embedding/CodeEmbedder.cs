@@ -23,6 +23,9 @@ public sealed partial class CodeEmbedder(
     /// </summary>
     internal const int BatchSize = 32;
 
+    private readonly ProjectRotation _rotation =
+        new(MemorySql.SelectPendingCodeForEmbedAfterProject, MemorySql.SelectAllPendingCodeForEmbed);
+
     private const string EngineProbeText = "class Probe { }";
 
     public async Task<QueryVector> EmbedQueryAsync(SqliteConnection connection, string query,
@@ -66,8 +69,7 @@ public sealed partial class CodeEmbedder(
         // being marked embedded under a previous engine's vector.
         var engine = await ReadCodeEngineAsync(connection, cancellationToken);
 
-        var rows = (await connection.QueryAsync<EmbedRow>(new CommandDefinition(
-            MemorySql.SelectAllPendingCodeForEmbed, new { limit }, cancellationToken: cancellationToken))).ToList();
+        var rows = await _rotation.SelectAsync<EmbedRow>(connection, limit, cancellationToken);
         if (rows.Count == 0)
         {
             return default;
@@ -296,9 +298,11 @@ public sealed partial class CodeEmbedder(
             string sourceFile, int attempts);
     }
 
-    private sealed record EmbedRow
+    private sealed record EmbedRow : IPendingRow
     {
         public long Id { get; init; }
+
+        public string? ProjectId { get; init; }
 
         public string Value { get; init; } = "";
 
