@@ -492,7 +492,8 @@ public sealed class WatchCatchUpTests
         await cts.CancelAsync();
 
         catchUp.EnqueueInitialScan(Project, dir.Path, cts.Token);
-        await catchUp.LastScan!;
+        // A cancelled scan never starts, so its task ends cancelled.
+        await Should.ThrowAsync<OperationCanceledException>(() => catchUp.LastScan!);
         await stack.Pipeline.TickOnceAsync(TestContext.Current.CancellationToken);
 
         stack.Memory.Ingested.ShouldBeEmpty();

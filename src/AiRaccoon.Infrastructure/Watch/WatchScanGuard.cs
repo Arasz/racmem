@@ -5,12 +5,16 @@ namespace AiRaccoon.Infrastructure.Watch;
 /// <summary>
 ///     Per-(projectId, path) scan single-flight: a <see cref="Run" /> call for a watch already
 ///     scanning joins the in-flight scan instead of starting a second one; <see cref="Cancel" />
-///     (fed by <see cref="WatchPipeline.UnregisterWatch" />) cancels only that watch's scan.
+///     (fed by <see cref="WatchPipeline.UnregisterWatch" />) cancels only that watch's scan. One scan runs
+///     in the process at a time; a queued scan counts as running.
 /// </summary>
 public sealed class WatchScanGuard : IWatchScanGuard
 {
     private readonly Dictionary<WatchKey, Entry> _entries = [];
     private readonly Lock _gate = new();
+
+    /// <summary>One folder scan runs in the process at a time (ADR-0174 amendment).</summary>
+    private readonly SemaphoreSlim _slot = new(1, 1);
 
     public int StartedScans { get; private set; }
 
@@ -43,7 +47,7 @@ public sealed class WatchScanGuard : IWatchScanGuard
         {
             try
             {
-                await scan(entry.Cts.Token);
+                await RunInSlotAsync(scan, entry.Cts.Token);
             }
             catch (OperationCanceledException) when (entry.Cts.IsCancellationRequested)
             {
@@ -60,6 +64,20 @@ public sealed class WatchScanGuard : IWatchScanGuard
         });
 
         return entry.Completion.Task;
+    }
+
+    /// <summary>A scan waits here for its turn; a cancelled wait never starts it.</summary>
+    private async Task RunInSlotAsync(Func<CancellationToken, Task> scan, CancellationToken cancellationToken)
+    {
+        await _slot.WaitAsync(cancellationToken);
+        try
+        {
+            await scan(cancellationToken);
+        }
+        finally
+        {
+            _slot.Release();
+        }
     }
 
     /// <summary>Cancels the in-flight scan for one watch, if any; other watches are unaffected.</summary>
