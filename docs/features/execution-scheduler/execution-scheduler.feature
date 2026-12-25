@@ -235,5 +235,3 @@ Feature: All background work goes through a two-lane executor
       Then each record reaches storage exactly once and the dropped-record count stays zero
       And each flush turn takes at most 2000 rows and requests a follow-up when more remain
       And lane 2 advances to the next topic between flush turns
-
-    Scenario: Hole probe
