@@ -1,0 +1,17 @@
+...............................................F...................
+======================================================================
+FAIL: test_zero_threshold_means_full_separation_only (test_logic.Verdict.test_zero_threshold_means_full_separation_only)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 53, in test_zero_threshold_means_full_separation_only
+    self.assertEqual(self.v([1, 2, 3], [5, 6, 7], 0), "worse")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'cannot tell' != 'worse'
+- cannot tell
++ worse
+
+
+----------------------------------------------------------------------
+Ran 67 tests in 0.120s
+
+FAILED (failures=1)

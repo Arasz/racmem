@@ -1,0 +1,9 @@
+=== arm 1 18:11:52
+FAILED: trigger_maintenance failed: invalid-argument: projectId, dryRun does not apply to action=memory_sharing; each parameter's description names the action it belongs to.
+exit 1
+=== arm 2 18:13:07
+FAILED: trigger_maintenance failed: invalid-argument: projectId, dryRun does not apply to action=memory_sharing; each parameter's description names the action it belongs to.
+exit 1
+=== arm 3 18:14:22
+FAILED: trigger_maintenance failed: invalid-argument: projectId, dryRun does not apply to action=memory_sharing; each parameter's description names the action it belongs to.
+exit 1

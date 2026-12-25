@@ -1,0 +1,105 @@
+test_moves_towards_target (tests.test_results.Calibration.test_moves_towards_target) ... FAIL
+test_server_alone_above_target_raises (tests.test_results.Calibration.test_server_alone_above_target_raises) ... FAIL
+test_target_out_of_reach_raises (tests.test_results.Calibration.test_target_out_of_reach_raises) ... FAIL
+test_drain_needs_completeness_and_limit_is_infinite (tests.test_results.Metrics.test_drain_needs_completeness_and_limit_is_infinite) ... FAIL
+test_event_latency_needs_an_event (tests.test_results.Metrics.test_event_latency_needs_an_event) ... FAIL
+test_probe_never_found_counts (tests.test_results.Metrics.test_probe_never_found_counts) ... FAIL
+test_resources_run_from_load_start_to_drained (tests.test_results.Metrics.test_resources_run_from_load_start_to_drained) ... FAIL
+test_slip (tests.test_results.Metrics.test_slip) ... FAIL
+test_steady_only_and_errors_infinite (tests.test_results.Metrics.test_steady_only_and_errors_infinite) ... FAIL
+test_only_valid_quiet_core_runs_count (tests.test_results.Report.test_only_valid_quiet_core_runs_count) ... FAIL
+
+======================================================================
+FAIL: test_moves_towards_target (tests.test_results.Calibration.test_moves_towards_target)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_results.py", line 50, in test_moves_towards_target
+    self.assertGreater(burn.next_duty(.5, 40, 60) or 0, .5)
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 not greater than 0.5
+
+======================================================================
+FAIL: test_server_alone_above_target_raises (tests.test_results.Calibration.test_server_alone_above_target_raises)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_results.py", line 54, in test_server_alone_above_target_raises
+    with self.assertRaises(ValueError):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+AssertionError: ValueError not raised
+
+======================================================================
+FAIL: test_target_out_of_reach_raises (tests.test_results.Calibration.test_target_out_of_reach_raises)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_results.py", line 58, in test_target_out_of_reach_raises
+    with self.assertRaises(ValueError):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+AssertionError: ValueError not raised
+
+======================================================================
+FAIL: test_drain_needs_completeness_and_limit_is_infinite (tests.test_results.Metrics.test_drain_needs_completeness_and_limit_is_infinite)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_results.py", line 32, in test_drain_needs_completeness_and_limit_is_infinite
+    self.assertEqual(compute().get("burst_drain_s"), 20)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 20
+
+======================================================================
+FAIL: test_event_latency_needs_an_event (tests.test_results.Metrics.test_event_latency_needs_an_event)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_results.py", line 27, in test_event_latency_needs_an_event
+    self.assertAlmostEqual(compute(rows=rows).get("query_p95_event_ms", 0), 500, places=2)
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 500 within 2 places (500 difference)
+
+======================================================================
+FAIL: test_probe_never_found_counts (tests.test_results.Metrics.test_probe_never_found_counts)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_results.py", line 37, in test_probe_never_found_counts
+    self.assertEqual(compute(probes=[(25, 0.5), (30, math.inf)]).get("searchable_p95_ms"), math.inf)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != inf
+
+======================================================================
+FAIL: test_resources_run_from_load_start_to_drained (tests.test_results.Metrics.test_resources_run_from_load_start_to_drained)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_results.py", line 44, in test_resources_run_from_load_start_to_drained
+    self.assertAlmostEqual(compute(samples=s).get("cpu_s", 0), 180)
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 180 within 7 places (180 difference)
+
+======================================================================
+FAIL: test_slip (tests.test_results.Metrics.test_slip)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_results.py", line 40, in test_slip
+    self.assertAlmostEqual(compute(rows=[row(30, 10, slip=25)] * 5).get("slip_p99_ms", 0), 25, places=2)
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 25 within 2 places (25 difference)
+
+======================================================================
+FAIL: test_steady_only_and_errors_infinite (tests.test_results.Metrics.test_steady_only_and_errors_infinite)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_results.py", line 21, in test_steady_only_and_errors_infinite
+    self.assertEqual(compute(rows=rows).get("query_p99_steady_ms"), math.inf)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != inf
+
+======================================================================
+FAIL: test_only_valid_quiet_core_runs_count (tests.test_results.Report.test_only_valid_quiet_core_runs_count)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_results.py", line 66, in test_only_valid_quiet_core_runs_count
+    self.assertEqual(report.values(runs, 2, "x"), [1])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != [1]
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.002s
+
+FAILED (failures=10)

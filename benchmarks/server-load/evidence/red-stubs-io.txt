@@ -1,0 +1,72 @@
+test_content_is_seeded_and_token_is_a_word (tests.test_io.FinalState.test_content_is_seeded_and_token_is_a_word) ... FAIL
+test_replay (tests.test_io.FinalState.test_replay) ... FAIL
+test_spans_counters_instances (tests.test_io.Otlp.test_spans_counters_instances) ... FAIL
+test_checkpoint_counted_once_when_both_lines_exist (tests.test_io.ServerLog.test_checkpoint_counted_once_when_both_lines_exist) ... FAIL
+test_events_jobs_provider (tests.test_io.ServerLog.test_events_jobs_provider) ... FAIL
+test_split_latency (tests.test_io.ServerLog.test_split_latency) ... FAIL
+
+======================================================================
+FAIL: test_content_is_seeded_and_token_is_a_word (tests.test_io.FinalState.test_content_is_seeded_and_token_is_a_word)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_io.py", line 59, in test_content_is_seeded_and_token_is_a_word
+    self.assertRegex((corpus.content(ext, "tk1zq") or b"").decode(), r"(?<![\w-])tk1zq(?![\w-])")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Regex didn't match: '(?<![\\w-])tk1zq(?![\\w-])' not found in ''
+
+======================================================================
+FAIL: test_replay (tests.test_io.FinalState.test_replay)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_io.py", line 54, in test_replay
+    self.assertEqual(corpus.final_state(man, ops), {"a_mv1.md": "n1", "b.bin": None, "new.py": "n3", "d.md": "t3"})
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != {'a_mv1.md': 'n1', 'b.bin': None, 'new.py': 'n3', 'd.md': 't3'}
+
+======================================================================
+FAIL: test_spans_counters_instances (tests.test_io.Otlp.test_spans_counters_instances)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_io.py", line 44, in test_spans_counters_instances
+    self.assertEqual(got.get("spans"), want)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != {('query', 'success'): 2, ('query', 'error'): 1}
+
+======================================================================
+FAIL: test_checkpoint_counted_once_when_both_lines_exist (tests.test_io.ServerLog.test_checkpoint_counted_once_when_both_lines_exist)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_io.py", line 80, in test_checkpoint_counted_once_when_both_lines_exist
+    self.assertEqual(len([j for j in serverlog.jobs(serverlog.events(both.splitlines()) or []) or [1, 2] if j != 1 and j != 2 and j[0] == "wal-checkpoint"]), 1)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 1
+
+======================================================================
+FAIL: test_events_jobs_provider (tests.test_io.ServerLog.test_events_jobs_provider)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_io.py", line 74, in test_events_jobs_provider
+    self.assertEqual([(e["t"], e["id"]) for e in ev], [(10.0, 525), (12.0, 510), (13.0, 2)])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: [] != [(10.0, 525), (12.0, 510), (13.0, 2)]
+
+Second list contains 3 additional elements.
+First extra element 0:
+(10.0, 525)
+
+- []
++ [(10.0, 525), (12.0, 510), (13.0, 2)]
+
+======================================================================
+FAIL: test_split_latency (tests.test_io.ServerLog.test_split_latency)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_io.py", line 84, in test_split_latency
+    self.assertEqual(serverlog.split(rows, [("vacuum", 8.0, 10.0)], 5), ([(8.5, 100)], [(5.0, 1), (20.0, 2)]))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != ([(8.5, 100)], [(5.0, 1), (20.0, 2)])
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.001s
+
+FAILED (failures=6)

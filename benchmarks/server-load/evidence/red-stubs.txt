@@ -1,0 +1,443 @@
+test_burst_size (tests.test_logic.Capacity.test_burst_size) ... FAIL
+test_each_limit (tests.test_logic.Capacity.test_each_limit) ... FAIL
+test_first_step_bad_raises (tests.test_logic.Capacity.test_first_step_bad_raises) ... FAIL
+test_never_failing_is_flagged (tests.test_logic.Capacity.test_never_failing_is_flagged) ... FAIL
+test_sixty_percent_of_last_good_before_first_bad (tests.test_logic.Capacity.test_sixty_percent_of_last_good_before_first_bad) ... FAIL
+test_bank (tests.test_logic.Checks.test_bank) ... FAIL
+test_drained (tests.test_logic.Checks.test_drained) ... FAIL
+test_migration (tests.test_logic.Checks.test_migration) ... FAIL
+test_quiet (tests.test_logic.Checks.test_quiet) ... FAIL
+test_full_adds_steps_after_core (tests.test_logic.Order.test_full_adds_steps_after_core) ... FAIL
+test_resume_gives_up_loudly (tests.test_logic.Order.test_resume_gives_up_loudly) ... FAIL
+test_resume_refuses_other_parameters (tests.test_logic.Order.test_resume_refuses_other_parameters) ... FAIL
+test_resume_skips_valid_repeats_invalid (tests.test_logic.Order.test_resume_skips_valid_repeats_invalid) ... FAIL
+test_rotation_is_balanced_and_baseline_first (tests.test_logic.Order.test_rotation_is_balanced_and_baseline_first) ... FAIL
+test_seeded (tests.test_logic.Order.test_seeded) ... FAIL
+test_empty_is_none (tests.test_logic.Percentile.test_empty_is_none) ... FAIL
+test_errors_are_infinite_and_not_averaged (tests.test_logic.Percentile.test_errors_are_infinite_and_not_averaged) ... FAIL
+test_nearest_rank (tests.test_logic.Percentile.test_nearest_rank) ... FAIL
+test_equal_passes (tests.test_logic.Reconcile.test_equal_passes) ... FAIL
+test_extra_call_nobody_sent (tests.test_logic.Reconcile.test_extra_call_nobody_sent) ... FAIL
+test_foreign_or_reused_instance (tests.test_logic.Reconcile.test_foreign_or_reused_instance) ... FAIL
+test_lost_counter (tests.test_logic.Reconcile.test_lost_counter) ... FAIL
+test_lost_span (tests.test_logic.Reconcile.test_lost_span) ... FAIL
+test_nothing_sent_is_not_a_pass (tests.test_logic.Reconcile.test_nothing_sent_is_not_a_pass) ... FAIL
+test_receiver_dead (tests.test_logic.Reconcile.test_receiver_dead) ... FAIL
+test_same_total_other_split (tests.test_logic.Reconcile.test_same_total_other_split) ... FAIL
+test_background_settings_do_not_change_the_load (tests.test_logic.Schedule.test_background_settings_do_not_change_the_load) ... FAIL
+test_file_operations_are_possible (tests.test_logic.Schedule.test_file_operations_are_possible) ... FAIL
+test_missing_rate_fails_loudly (tests.test_logic.Schedule.test_missing_rate_fails_loudly) ... FAIL
+test_no_note_is_deleted_twice_or_updated_after (tests.test_logic.Schedule.test_no_note_is_deleted_twice_or_updated_after) ... FAIL
+test_rates (tests.test_logic.Schedule.test_rates) ... FAIL
+test_same_seed_same_bytes (tests.test_logic.Schedule.test_same_seed_same_bytes) ... FAIL
+test_settle_is_silent_and_drain_has_only_queries (tests.test_logic.Schedule.test_settle_is_silent_and_drain_has_only_queries) ... FAIL
+test_too_few_notes_fails_loudly (tests.test_logic.Schedule.test_too_few_notes_fails_loudly) ... FAIL
+test_better_and_worse (tests.test_logic.Verdict.test_better_and_worse) ... FAIL
+test_both_thresholds_needed (tests.test_logic.Verdict.test_both_thresholds_needed) ... FAIL
+test_infinite_values (tests.test_logic.Verdict.test_infinite_values) ... FAIL
+test_noisy_base_cannot_tell (tests.test_logic.Verdict.test_noisy_base_cannot_tell) ... FAIL
+test_overlap_is_no_difference (tests.test_logic.Verdict.test_overlap_is_no_difference) ... FAIL
+test_tie_is_not_separation (tests.test_logic.Verdict.test_tie_is_not_separation) ... FAIL
+test_too_few_runs (tests.test_logic.Verdict.test_too_few_runs) ... FAIL
+
+======================================================================
+FAIL: test_burst_size (tests.test_logic.Capacity.test_burst_size)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 118, in test_burst_size
+    self.assertEqual(capacity.burst_size(200, 50), 960)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 960
+
+======================================================================
+FAIL: test_each_limit (tests.test_logic.Capacity.test_each_limit)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 101, in test_each_limit
+    self.assertIs(capacity.step_ok(self.good), True)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None is not True
+
+======================================================================
+FAIL: test_first_step_bad_raises (tests.test_logic.Capacity.test_first_step_bad_raises)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 114, in test_first_step_bad_raises
+    with self.assertRaises(ValueError):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+AssertionError: ValueError not raised
+
+======================================================================
+FAIL: test_never_failing_is_flagged (tests.test_logic.Capacity.test_never_failing_is_flagged)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 111, in test_never_failing_is_flagged
+    self.assertEqual((capacity.capacity([self.good]) or {}).get("bounded"), False)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != False
+
+======================================================================
+FAIL: test_sixty_percent_of_last_good_before_first_bad (tests.test_logic.Capacity.test_sixty_percent_of_last_good_before_first_bad)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 108, in test_sixty_percent_of_last_good_before_first_bad
+    self.assertEqual(capacity.capacity(s), {"capacity": 20, "steady": 12.0, "bounded": True})
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != {'capacity': 20, 'steady': 12.0, 'bounded': True}
+
+======================================================================
+FAIL: test_bank (tests.test_logic.Checks.test_bank)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 166, in test_bank
+    self.assertEqual(checks.bank_matches(exp, {"a.md": "x t1 y"}), [])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != []
+
+======================================================================
+FAIL: test_drained (tests.test_logic.Checks.test_drained)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 175, in test_drained
+    self.assertEqual(checks.drained_at(s, 0, 10), 4)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 4
+
+======================================================================
+FAIL: test_migration (tests.test_logic.Checks.test_migration)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 180, in test_migration
+    self.assertIs(checks.migration_done(None), True)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None is not True
+
+======================================================================
+FAIL: test_quiet (tests.test_logic.Checks.test_quiet)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 159, in test_quiet
+    self.assertIs(checks.quiet([5.0] * 60, 10), True)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None is not True
+
+======================================================================
+FAIL: test_full_adds_steps_after_core (tests.test_logic.Order.test_full_adds_steps_after_core)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 137, in test_full_adds_steps_after_core
+    self.assertEqual(sorted(extra), sorted([("sweep", a) for a in (1, 2, 3)] + [("profile", a) for a in (1, 2, 3)] + [("logbuffer", 2), ("logbuffer", 3)]))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: [] != [('logbuffer', 2), ('logbuffer', 3), ('pro[79 chars], 3)]
+
+Second list contains 8 additional elements.
+First extra element 0:
+('logbuffer', 2)
+
+- []
++ [('logbuffer', 2),
++  ('logbuffer', 3),
++  ('profile', 1),
++  ('profile', 2),
++  ('profile', 3),
++  ('sweep', 1),
++  ('sweep', 2),
++  ('sweep', 3)]
+
+======================================================================
+FAIL: test_resume_gives_up_loudly (tests.test_logic.Order.test_resume_gives_up_loudly)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 146, in test_resume_gives_up_loudly
+    with self.assertRaises(RuntimeError):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+AssertionError: RuntimeError not raised
+
+======================================================================
+FAIL: test_resume_refuses_other_parameters (tests.test_logic.Order.test_resume_refuses_other_parameters)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 152, in test_resume_refuses_other_parameters
+    with self.assertRaises(RuntimeError):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+AssertionError: RuntimeError not raised
+
+======================================================================
+FAIL: test_resume_skips_valid_repeats_invalid (tests.test_logic.Order.test_resume_skips_valid_repeats_invalid)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 142, in test_resume_skips_valid_repeats_invalid
+    self.assertEqual([s["id"] for s in order.remaining(plan, res, 3) or []], [plan[1]["id"], plan[2]["id"]])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: [] != ['x', 'x']
+
+Second list contains 2 additional elements.
+First extra element 0:
+'x'
+
+- []
++ ['x', 'x']
+
+======================================================================
+FAIL: test_rotation_is_balanced_and_baseline_first (tests.test_logic.Order.test_rotation_is_balanced_and_baseline_first)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 124, in test_rotation_is_balanced_and_baseline_first
+    self.assertEqual(core[0], 1)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+AssertionError: 0 != 1
+
+======================================================================
+FAIL: test_seeded (tests.test_logic.Order.test_seeded)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 129, in test_seeded
+    self.assertIsNotNone(order.steps("core", 3, 5))
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: unexpectedly None
+
+======================================================================
+FAIL: test_empty_is_none (tests.test_logic.Percentile.test_empty_is_none)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 28, in test_empty_is_none
+    self.assertEqual(stats.percentile([7], 99), 7)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 7
+
+======================================================================
+FAIL: test_errors_are_infinite_and_not_averaged (tests.test_logic.Percentile.test_errors_are_infinite_and_not_averaged)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 23, in test_errors_are_infinite_and_not_averaged
+    self.assertEqual(stats.percentile([1] * 98 + [INF] * 2, 99), INF)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != inf
+
+======================================================================
+FAIL: test_nearest_rank (tests.test_logic.Percentile.test_nearest_rank)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 18, in test_nearest_rank
+    self.assertEqual(stats.percentile(list(range(1, 101)), 99), 99)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 99
+
+======================================================================
+FAIL: test_equal_passes (tests.test_logic.Reconcile.test_equal_passes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 71, in test_equal_passes
+    self.assertEqual(self.problems(), [])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['stub'] != []
+
+First list contains 1 additional elements.
+First extra element 0:
+'stub'
+
+- ['stub']
++ []
+
+======================================================================
+FAIL: test_extra_call_nobody_sent (tests.test_logic.Reconcile.test_extra_call_nobody_sent)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 84, in test_extra_call_nobody_sent
+    self.assertTrue(any("get_index" in p for p in self.problems(spans={**self.ok, ("get_index", "success"): 1})))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true
+
+======================================================================
+FAIL: test_foreign_or_reused_instance (tests.test_logic.Reconcile.test_foreign_or_reused_instance)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 90, in test_foreign_or_reused_instance
+    self.assertTrue(any("instance" in p for p in self.problems(ids=("a", "b"))))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true
+
+======================================================================
+FAIL: test_lost_counter (tests.test_logic.Reconcile.test_lost_counter)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 77, in test_lost_counter
+    self.assertTrue(any("counter" in p for p in self.problems(counters={**self.ok, ("add_memory", "success"): 49})))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true
+
+======================================================================
+FAIL: test_lost_span (tests.test_logic.Reconcile.test_lost_span)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 74, in test_lost_span
+    self.assertTrue(any("span" in p for p in self.problems(spans={**self.ok, ("query", "success"): 199})))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true
+
+======================================================================
+FAIL: test_nothing_sent_is_not_a_pass (tests.test_logic.Reconcile.test_nothing_sent_is_not_a_pass)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 94, in test_nothing_sent_is_not_a_pass
+    self.assertTrue(any("no call" in p for p in reconcile.reconcile({}, {}, {}, {"a"}, set()) or []))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true
+
+======================================================================
+FAIL: test_receiver_dead (tests.test_logic.Reconcile.test_receiver_dead)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 87, in test_receiver_dead
+    self.assertTrue(any("instance" in p for p in self.problems(spans={}, counters={}, ids=())))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true
+
+======================================================================
+FAIL: test_same_total_other_split (tests.test_logic.Reconcile.test_same_total_other_split)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 81, in test_same_total_other_split
+    self.assertEqual(len(self.problems(spans=moved, counters=moved)), 4)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 1 != 4
+
+======================================================================
+FAIL: test_background_settings_do_not_change_the_load (tests.test_logic.Schedule.test_background_settings_do_not_change_the_load)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 195, in test_background_settings_do_not_change_the_load
+    self.assertTrue(self.ops())
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^
+AssertionError: [] is not true
+
+======================================================================
+FAIL: test_file_operations_are_possible (tests.test_logic.Schedule.test_file_operations_are_possible)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 224, in test_file_operations_are_possible
+    self.assertEqual(burst, 100)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+AssertionError: 0 != 100
+
+======================================================================
+FAIL: test_missing_rate_fails_loudly (tests.test_logic.Schedule.test_missing_rate_fails_loudly)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 236, in test_missing_rate_fails_loudly
+    with self.assertRaises(ValueError):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+AssertionError: ValueError not raised
+
+======================================================================
+FAIL: test_no_note_is_deleted_twice_or_updated_after (tests.test_logic.Schedule.test_no_note_is_deleted_twice_or_updated_after)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 228, in test_no_note_is_deleted_twice_or_updated_after
+    self.assertTrue(d)
+    ~~~~~~~~~~~~~~~^^^
+AssertionError: [] is not true
+
+======================================================================
+FAIL: test_rates (tests.test_logic.Schedule.test_rates)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 201, in test_rates
+    self.assertAlmostEqual(n(("query",)), 20, delta=3)
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0.0 != 20 within 3 delta (20.0 difference)
+
+======================================================================
+FAIL: test_same_seed_same_bytes (tests.test_logic.Schedule.test_same_seed_same_bytes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 190, in test_same_seed_same_bytes
+    self.assertTrue(self.ops())
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^
+AssertionError: [] is not true
+
+======================================================================
+FAIL: test_settle_is_silent_and_drain_has_only_queries (tests.test_logic.Schedule.test_settle_is_silent_and_drain_has_only_queries)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 208, in test_settle_is_silent_and_drain_has_only_queries
+    self.assertTrue(ops)
+    ~~~~~~~~~~~~~~~^^^^^
+AssertionError: [] is not true
+
+======================================================================
+FAIL: test_too_few_notes_fails_loudly (tests.test_logic.Schedule.test_too_few_notes_fails_loudly)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 232, in test_too_few_notes_fails_loudly
+    with self.assertRaises(ValueError):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+AssertionError: ValueError not raised
+
+======================================================================
+FAIL: test_better_and_worse (tests.test_logic.Verdict.test_better_and_worse)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 36, in test_better_and_worse
+    self.assertEqual(self.v([100, 101, 102], [70, 71, 72], .15, 10), "better")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 'better'
+
+======================================================================
+FAIL: test_both_thresholds_needed (tests.test_logic.Verdict.test_both_thresholds_needed)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 46, in test_both_thresholds_needed
+    self.assertEqual(self.v([10, 10, 10], [15, 15, 15], .15, 10), "no difference found")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 'no difference found'
+
+======================================================================
+FAIL: test_infinite_values (tests.test_logic.Verdict.test_infinite_values)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 57, in test_infinite_values
+    self.assertEqual(self.v([100, 100, 100], [INF] * 3, .15, 10), "worse")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 'worse'
+
+======================================================================
+FAIL: test_noisy_base_cannot_tell (tests.test_logic.Verdict.test_noisy_base_cannot_tell)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 50, in test_noisy_base_cannot_tell
+    self.assertEqual(self.v([100, 130, 160], [10, 11, 12], .15, 10), "cannot tell")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 'cannot tell'
+
+======================================================================
+FAIL: test_overlap_is_no_difference (tests.test_logic.Verdict.test_overlap_is_no_difference)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 40, in test_overlap_is_no_difference
+    self.assertEqual(self.v([100, 105, 110], [60, 62, 100.5], .15, 10), "no difference found")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 'no difference found'
+
+======================================================================
+FAIL: test_tie_is_not_separation (tests.test_logic.Verdict.test_tie_is_not_separation)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 43, in test_tie_is_not_separation
+    self.assertEqual(self.v([100, 105, 110], [60, 62, 100], .15, 10), "no difference found")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 'no difference found'
+
+======================================================================
+FAIL: test_too_few_runs (tests.test_logic.Verdict.test_too_few_runs)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_logic.py", line 53, in test_too_few_runs
+    self.assertEqual(self.v([100, 100], [10, 10, 10], .15), "insufficient")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 'insufficient'
+
+----------------------------------------------------------------------
+Ran 41 tests in 0.004s
+
+FAILED (failures=41)

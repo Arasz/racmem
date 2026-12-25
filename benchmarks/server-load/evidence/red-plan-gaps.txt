@@ -1,0 +1,68 @@
+EEEEEEE
+======================================================================
+ERROR: test_late_wakeups_do_not_stretch_the_period (tests.test_plan_gaps.Periods.test_late_wakeups_do_not_stretch_the_period)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_plan_gaps.py", line 31, in test_late_wakeups_do_not_stretch_the_period
+    self.assertAlmostEqual(burn.next_start(10.0, 10.104), 10.1)
+                           ^^^^^^^^^^^^^^^
+AttributeError: module 'burn' has no attribute 'next_start'
+
+======================================================================
+ERROR: test_no_catch_up_after_a_long_stall (tests.test_plan_gaps.Periods.test_no_catch_up_after_a_long_stall)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_plan_gaps.py", line 34, in test_no_catch_up_after_a_long_stall
+    self.assertAlmostEqual(burn.next_start(10.0, 10.5), 10.5)
+                           ^^^^^^^^^^^^^^^
+AttributeError: module 'burn' has no attribute 'next_start'
+
+======================================================================
+ERROR: test_capacity_uses_it (tests.test_plan_gaps.RampFallback.test_capacity_uses_it)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_plan_gaps.py", line 25, in test_capacity_uses_it
+    self.assertEqual(capacity.capacity(s, 95)["capacity"], 5)
+                     ~~~~~~~~~~~~~~~~~^^^^^^^
+TypeError: capacity() takes 1 positional argument but 2 were given
+
+======================================================================
+ERROR: test_falls_back_to_the_strictest_percentile_that_passes (tests.test_plan_gaps.RampFallback.test_falls_back_to_the_strictest_percentile_that_passes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_plan_gaps.py", line 14, in test_falls_back_to_the_strictest_percentile_that_passes
+    self.assertEqual(capacity.percentile_for(step(5, 43, 512, 2388)), 95)
+                     ^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'capacity' has no attribute 'percentile_for'
+
+======================================================================
+ERROR: test_no_fallback_for_errors_or_collapse (tests.test_plan_gaps.RampFallback.test_no_fallback_for_errors_or_collapse)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_plan_gaps.py", line 19, in test_no_fallback_for_errors_or_collapse
+    capacity.percentile_for(step(5, 43, 512, 2388, err=.01))
+    ^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'capacity' has no attribute 'percentile_for'
+
+======================================================================
+ERROR: test_plan_rule_is_used_when_the_lowest_step_meets_it (tests.test_plan_gaps.RampFallback.test_plan_rule_is_used_when_the_lowest_step_meets_it)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_plan_gaps.py", line 11, in test_plan_rule_is_used_when_the_lowest_step_meets_it
+    self.assertEqual(capacity.percentile_for(step(5, 10, 20, 900)), 99)
+                     ^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'capacity' has no attribute 'percentile_for'
+
+======================================================================
+ERROR: test_files_still_needed (tests.test_plan_gaps.TopUp.test_files_still_needed)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_plan_gaps.py", line 39, in test_files_still_needed
+    self.assertEqual(corpus.missing_files(600, 610, 50, 1000), 0)
+                     ^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'corpus' has no attribute 'missing_files'
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.001s
+
+FAILED (errors=7)

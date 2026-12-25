@@ -1,0 +1,102 @@
+.........................................................EEEEEEEFF
+======================================================================
+ERROR: test_lenient_skips_a_step_that_keeps_failing (test_updates.Exhausted.test_lenient_skips_a_step_that_keeps_failing)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_updates.py", line 58, in test_lenient_skips_a_step_that_keeps_failing
+    self.assertEqual(order.remaining(plan, {"a": [False] * 3}, 3, strict=False), [{"id": "b"}])
+                     ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: remaining() got an unexpected keyword argument 'strict'
+
+======================================================================
+ERROR: test_counts_only_above_the_a_a_difference (test_updates.NoiseFloor.test_counts_only_above_the_a_a_difference)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_updates.py", line 14, in test_counts_only_above_the_a_a_difference
+    self.assertEqual(self.v([99, 101, 103]), "better")
+                     ~~~~~~^^^^^^^^^^^^^^^^
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_updates.py", line 11, in v
+    return stats.verdict([100, 101, 102], list(new), .15, 10, floor=floor)["outcome"]
+           ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: verdict() got an unexpected keyword argument 'floor'
+
+======================================================================
+ERROR: test_infinite_floor (test_updates.NoiseFloor.test_infinite_floor)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_updates.py", line 22, in test_infinite_floor
+    self.assertEqual(self.v([INF] * 3), "within noise")
+                     ~~~~~~^^^^^^^^^^^
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_updates.py", line 11, in v
+    return stats.verdict([100, 101, 102], list(new), .15, 10, floor=floor)["outcome"]
+           ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: verdict() got an unexpected keyword argument 'floor'
+
+======================================================================
+ERROR: test_needs_three_a1_runs (test_updates.NoiseFloor.test_needs_three_a1_runs)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_updates.py", line 19, in test_needs_three_a1_runs
+    self.assertEqual(self.v([100, 100]), "insufficient")
+                     ~~~~~~^^^^^^^^^^^^
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_updates.py", line 11, in v
+    return stats.verdict([100, 101, 102], list(new), .15, 10, floor=floor)["outcome"]
+           ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: verdict() got an unexpected keyword argument 'floor'
+
+======================================================================
+ERROR: test_flags_only_runs_far_from_the_median (test_updates.Outside.test_flags_only_runs_far_from_the_median)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_updates.py", line 28, in test_flags_only_runs_far_from_the_median
+    self.assertEqual(report.outside_flags(r, 10), {"3"})
+                     ^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'report' has no attribute 'outside_flags'
+
+======================================================================
+ERROR: test_unmeasured_run_is_flagged (test_updates.Outside.test_unmeasured_run_is_flagged)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_updates.py", line 33, in test_unmeasured_run_is_flagged
+    self.assertEqual(report.outside_flags(r, 10), {"b"})
+                     ^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'report' has no attribute 'outside_flags'
+
+======================================================================
+ERROR: test_due_times_hourly (test_updates.Vacuum.test_due_times_hourly)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_updates.py", line 51, in test_due_times_hourly
+    self.assertEqual(metrics.vacuum_due(930, 1680, 3600), [930])
+                     ^^^^^^^^^^^^^^^^^^
+AttributeError: module 'metrics' has no attribute 'vacuum_due'
+
+======================================================================
+FAIL: test_duration_count_and_latency_effect (test_updates.Vacuum.test_duration_count_and_latency_effect)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_updates.py", line 40, in test_duration_count_and_latency_effect
+    self.assertEqual((m.get("vacuum_count"), m.get("vacuum_ms")), (1, 2000))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Tuples differ: (None, None) != (1, 2000)
+
+First differing element 0:
+None
+1
+
+- (None, None)
++ (1, 2000)
+
+======================================================================
+FAIL: test_no_vacuum_is_no_value (test_updates.Vacuum.test_no_vacuum_is_no_value)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_updates.py", line 47, in test_no_vacuum_is_no_value
+    self.assertEqual(m.get("vacuum_count"), 0)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 0
+
+----------------------------------------------------------------------
+Ran 66 tests in 0.116s
+
+FAILED (failures=2, errors=7)

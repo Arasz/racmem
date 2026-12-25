@@ -1,0 +1,12 @@
+{
+ "id": "core-a1-1225-193001",
+ "arm": 1,
+ "kind": "core",
+ "valid": false,
+ "problems": [
+  "HarnessError: the machine is not quiet: mean 51.6% busy, limit 10.0% in every 10 s window"
+ ],
+ "hard_failures": [],
+ "metrics": {},
+ "duty": 0.6
+}

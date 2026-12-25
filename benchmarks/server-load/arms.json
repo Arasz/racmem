@@ -1,0 +1,23 @@
+{
+ "1": {
+  "name": "published 6.2.0",
+  "role": "twin",
+  "folder": "a1-6.2.0",
+  "version": "6.2.0+e5efdfeb",
+  "hash": "ee1a6866ffea1b899b9cde246561577bca65f5d6af47e6e8133d8fe1cd71de0f"
+ },
+ "2": {
+  "name": "PR merge base ab615289",
+  "role": "base",
+  "folder": "a2",
+  "version": "6.0.9001+ab615289",
+  "hash": "c24af045b6a8f1bc3d3c8ab0e685d3eb5ffc5dee6ecb82738b76bfc889d9429e"
+ },
+ "3": {
+  "name": "PR head 008bc43e",
+  "role": "candidate",
+  "folder": "a3",
+  "version": "6.1.9001+008bc43e",
+  "hash": "bf5d5d6acbd84f8f5280a1dfc69b9d41ae7e644837baea128794dab28ef5a220"
+ }
+}

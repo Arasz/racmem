@@ -1,0 +1,23 @@
+........................................................EE....................
+======================================================================
+ERROR: test_late_wakeup_does_not_shorten_the_work (test_plan_gaps.Spin.test_late_wakeup_does_not_shorten_the_work)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_plan_gaps.py", line 39, in test_late_wakeup_does_not_shorten_the_work
+    self.assertAlmostEqual(burn.spin_end(10.0, 10.01, .6), 10.07)
+                           ^^^^^^^^^^^^^
+AttributeError: module 'burn' has no attribute 'spin_end'
+
+======================================================================
+ERROR: test_never_longer_than_the_period (test_plan_gaps.Spin.test_never_longer_than_the_period)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/210204445010/scratchpad/bench/harness/tests/test_plan_gaps.py", line 42, in test_never_longer_than_the_period
+    self.assertAlmostEqual(burn.spin_end(10.0, 10.06, .6), 10.1)
+                           ^^^^^^^^^^^^^
+AttributeError: module 'burn' has no attribute 'spin_end'
+
+----------------------------------------------------------------------
+Ran 78 tests in 0.302s
+
+FAILED (errors=2)
