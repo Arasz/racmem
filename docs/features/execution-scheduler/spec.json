@@ -4,11 +4,11 @@
   "source": "docs/work/records/wip/2026-12-13-background-scheduler-plan.md",
   "decision": "docs/adr/0174-all-background-work-goes-through-a-two-lane-executor.md",
   "scope": [
-    "All background work runs as execution requests through one executor with two lanes",
+    "All background work runs as execution requests through one executor with two lanes; digests and folder scans stay in the watch scheduler",
     "One typed topic per request type",
-    "Priority embed requests for direct add_memory and ingest writes",
-    "Each sweep turn uses one project and connection and examines and deletes at most 128 entry rows",
-    "Bounded extraction read and result-preserving cleanup and sharing requests",
+    "Priority embed requests for direct add_memory and ingest writes (planned, S8)",
+    "Each sweep turn uses one project and connection and examines and deletes at most 128 entry rows (planned, S8)",
+    "Bounded extraction read and result-preserving cleanup and sharing requests (planned, S8)",
     "Vacuum handoff for scheduled vacuum and one-off vector-table reclaim",
     "One flush batch per round with follow-up turns for remaining logs",
     "Configurable 16384-entry default log buffer"
