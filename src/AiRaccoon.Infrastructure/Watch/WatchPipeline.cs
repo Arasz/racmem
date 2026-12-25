@@ -82,7 +82,11 @@ public sealed partial class WatchPipeline(
     private readonly Dictionary<string, List<string>> _watchPathsByProject = [with(StringComparer.Ordinal)];
 
     /// <summary>Three attempts per busy digest; the cost is the bank's own busy timeout, spent twice more.</summary>
-    private sealed record Pending(WatchEvent Event, long Order, DateTimeOffset NotBefore);
+    private sealed record Pending(WatchEvent Event, long Order, DateTimeOffset NotBefore)
+    {
+        /// <summary>The watch that holds the path, looked up once: the lookup resolves links on disk.</summary>
+        public string? WatchPath { get; set; }
+    }
 
     /// <summary>The most paths one tick hands to the scheduler, so a flood cannot hold back a quiet edit.</summary>
     private const int TickBatchSize = 64;
@@ -144,7 +148,17 @@ public sealed partial class WatchPipeline(
                 }
 
                 watches.Add(normalized);
+                ForgetWatchPaths();
             }
+        }
+    }
+
+    /// <summary>The set of watches changed, so every cached lookup is stale. Under <c>_gate</c>.</summary>
+    private void ForgetWatchPaths()
+    {
+        foreach (var entry in _pending.Values)
+        {
+            entry.WatchPath = null;
         }
     }
 
@@ -163,6 +177,7 @@ public sealed partial class WatchPipeline(
             if (_watchPathsByProject.TryGetValue(projectId, out var watches))
             {
                 watches.Remove(normalized);
+                ForgetWatchPaths();
             }
 
             foreach (var key in _pending.Keys
@@ -377,16 +392,23 @@ public sealed partial class WatchPipeline(
 
             var due = new Dictionary<WatchKey, List<(WatchKey Key, Pending Entry)>>();
             var dueCount = 0;
+            var admitted = new Dictionary<WatchKey, bool>();
             foreach (var (key, entry) in _pending)
             {
-                var watchPath = FindContainingWatch(key.ProjectId, entry.Event.Path);
+                var watchPath = entry.WatchPath ??= FindContainingWatch(key.ProjectId, entry.Event.Path);
                 if (watchPath is null)
                 {
                     _pending.Remove(key);
                     continue;
                 }
 
-                if (!retryPolicy.ShouldAttempt(key.ProjectId, watchPath, now))
+                var watch = new WatchKey(key.ProjectId, watchPath);
+                if (!admitted.TryGetValue(watch, out var attempt))
+                {
+                    admitted[watch] = attempt = retryPolicy.ShouldAttempt(key.ProjectId, watchPath, now);
+                }
+
+                if (!attempt)
                 {
                     if (retryPolicy.IsStopped(key.ProjectId, watchPath))
                     {
@@ -401,7 +423,6 @@ public sealed partial class WatchPipeline(
                     continue;
                 }
 
-                var watch = new WatchKey(key.ProjectId, watchPath);
                 if (!due.TryGetValue(watch, out var paths))
                 {
                     due[watch] = paths = [];
@@ -512,6 +533,7 @@ public sealed partial class WatchPipeline(
         {
             foreach (var (_, key, entry) in taken)
             {
+                entry.WatchPath = null;
                 _pending[key] = entry;
             }
         }

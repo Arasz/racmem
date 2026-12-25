@@ -2,6 +2,7 @@ using AiRaccoon.Core.Chunking;
 using AiRaccoon.Core.Ingestion;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Projects;
+using AiRaccoon.Core.Watch;
 using AiRaccoon.Infrastructure.Ingestion;
 using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Infrastructure.Sqlite;
@@ -349,6 +350,83 @@ public sealed class WatchDigestConcurrencyTests
         public string CurrentDirectory => cwd;
     }
 
+    [RetryFact]
+    public async Task ALongLock_IsRequeued_AndTheFileIsIndexed()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var bank = new Bank("digest-long-lock");
+        var process = bank.TestProcess();
+        await bank.SeedAsync(process, $"{Sentinel} v1body", token);
+        var (pipeline, time, policy) = bank.Pipeline(process);
+        bank.Write($"{Sentinel} v2body");
+        await using var holder = await process.Factory.OpenBankAsync(token);
+        await holder.ExecuteAsync("BEGIN IMMEDIATE");
+
+        pipeline.Enqueue(new WatchEvent(Project, bank.FilePath, WatchEventKind.Changed));
+        // Four attempts, each a real busy timeout: more than the three an in-place retry had.
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            await pipeline.TickOnceAsync(token);
+            time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        pipeline.HasPendingDigests.ShouldBeTrue("the digest is still queued");
+        await holder.ExecuteAsync("COMMIT");
+        await pipeline.TickOnceAsync(token);
+
+        (await bank.CountEntriesAsync(process, "v2body", token)).ShouldBeGreaterThan(0);
+        pipeline.HasPendingDigests.ShouldBeFalse();
+        pipeline.GetStatuses(Project).Single().State.ShouldBe(WatchState.Healthy);
+        policy.IsStopped(Project, bank.WatchDir).ShouldBeFalse();
+    }
+
+    [RetryFact]
+    public async Task ARenameThenAnEdit_LeavesOnlyTheNewPath()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var bank = new Bank("digest-rename-edit");
+        var process = bank.TestProcess();
+        await bank.SeedAsync(process, $"{Sentinel} v1body", token);
+        var (pipeline, _, _) = bank.Pipeline(process);
+        var renamed = Path.Combine(bank.WatchDir, "b.md");
+        File.Move(bank.FilePath, renamed);
+        await File.WriteAllTextAsync(renamed, $"{Sentinel} v2body", token);
+
+        pipeline.Enqueue(new WatchEvent(Project, renamed, WatchEventKind.Renamed, bank.FilePath));
+        pipeline.Enqueue(new WatchEvent(Project, renamed, WatchEventKind.Changed));
+        await pipeline.TickOnceAsync(token);
+
+        (await bank.CountEntriesAsync(process, "v1body", token)).ShouldBe(0, "a.md has no rows");
+        (await bank.CountEntriesAsync(process, "v2body", token, path: renamed))
+            .ShouldBeGreaterThan(0, "b.md has the new text");
+    }
+
+    [RetryFact]
+    public async Task ADirectoryRename_RemovesTheRowsUnderTheOldDirectory()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var bank = new Bank("digest-rename-dir");
+        var process = bank.TestProcess();
+        await bank.SeedAsync(process, $"{Sentinel} v1body", token);
+        var (pipeline, _, _) = bank.Pipeline(process);
+        var oldDir = Path.Combine(bank.WatchDir, "old");
+        var newDir = Path.Combine(bank.WatchDir, "new");
+        Directory.CreateDirectory(oldDir);
+        var inOld = Path.Combine(oldDir, "c.md");
+        await File.WriteAllTextAsync(inOld, $"{Sentinel} nestedbody", token);
+        pipeline.Enqueue(new WatchEvent(Project, inOld, WatchEventKind.Created));
+        await pipeline.TickOnceAsync(token);
+        (await bank.CountEntriesAsync(process, "nestedbody", token, path: inOld)).ShouldBeGreaterThan(0);
+        Directory.Move(oldDir, newDir);
+
+        pipeline.Enqueue(new WatchEvent(Project, newDir, WatchEventKind.Renamed, oldDir));
+        await pipeline.TickOnceAsync(token);
+
+        (await bank.CountEntriesAsync(process, "nestedbody", token, path: inOld))
+            .ShouldBe(0, "the old directory's rows are gone");
+        pipeline.HasPendingDigests.ShouldBeFalse();
+    }
+
     /// <summary>One bank + watched dir; every <see cref="Process"/> is an independent connection stack over it.</summary>
     private sealed class Bank : IDisposable
     {
@@ -365,7 +443,7 @@ public sealed class WatchDigestConcurrencyTests
 
         private string DataRoot { get; }
 
-        private string WatchDir { get; }
+        public string WatchDir { get; }
 
         public string FilePath { get; }
 
@@ -382,6 +460,16 @@ public sealed class WatchDigestConcurrencyTests
         }
 
         public void Write(string content) => File.WriteAllText(FilePath, content);
+
+        public (WatchPipeline Pipeline, FakeTimeProvider Time, IWatchRetryPolicy Policy) Pipeline(Process process)
+        {
+            var time = new FakeTimeProvider(FixedNow);
+            var policy = new WatchRetryPolicy();
+            var pipeline = new WatchPipeline(new WatchScheduler(), process.Executor, policy, new WatchScanGuard(),
+                process.Memory, time, NullLogger<WatchPipeline>.Instance);
+            pipeline.RegisterWatch(Project, WatchDir);
+            return (pipeline, time, policy);
+        }
 
         /// <summary>Scope, watch registration and the first revision, ingested and searchable.</summary>
         public async Task SeedAsync(Process process, string content, CancellationToken cancellationToken)
@@ -421,12 +509,12 @@ public sealed class WatchDigestConcurrencyTests
             CountEntriesAsync(process, valueContains, cancellationToken);
 
         public async Task<int> CountEntriesAsync(Process process, string valueContains,
-            CancellationToken cancellationToken, string projectId = Project)
+            CancellationToken cancellationToken, string projectId = Project, string? path = null)
         {
             await using var connection = await process.Factory.OpenBankAsync(cancellationToken);
             return await connection.ExecuteScalarAsync<int>(new CommandDefinition(
                 "SELECT count(*) FROM entries WHERE project_id = @p AND source_file = @path AND value LIKE @value",
-                new { p = projectId, path = FilePath, value = $"%{valueContains}%" },
+                new { p = projectId, path = path ?? FilePath, value = $"%{valueContains}%" },
                 cancellationToken: cancellationToken));
         }
     }

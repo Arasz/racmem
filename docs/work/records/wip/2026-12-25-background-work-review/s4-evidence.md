@@ -1,6 +1,15 @@
 # S4 evidence: watch digest and scan limits
 
 Runs on macOS, 2026-12-25 and 2026-12-26. "Old code" means the test ran before the production change.
+The named tests of ac3 and ac2 are in `WatchPipelineDigestLimitTests` and `WatchPipelineRenameTests`, so the
+plan filter `~WatchPipelineTests` does not select them; use `~WatchPipeline`.
+
+`WatchDigestConcurrencyTests` repeats busy ac1 (a real write lock held through four attempts), ac2 and the
+directory case on a real bank. Those three were added after the code, so they have no red run.
+
+A drain of one watch took 2.0 s for 4,000 paths and 49 s for 20,000 when each tick looked up every pending
+path again. With the cached lookup it took 0.24 s and 4.1 s.
+
 Green for every row: `--filter-class '*Watch*' '*BackgroundWorkGate*' '*Feature*'`, 803 total, 0 failed,
 798 passed, 5 skipped (none of them is an S4 test). Linux skips the case-only rename tests.
 
@@ -12,7 +21,8 @@ Green for every row: `--filter-class '*Watch*' '*BackgroundWorkGate*' '*Feature*
 | b4-digest-limit ac2 | Old code: the loop awaits gates in list order | `AFullProject_DoesNotHoldBackAnother` | `System.TimeoutException : The operation has timed out.` | passed |
 | b4-digest-limit ac3 | Old code: one tick takes all paths, the next waits 1 s | `AQuietEdit_StartsWithinTwoBatchesOfAFlood` | `GetElapsedTime(started) should be less than 00:00:20 but was 00:00:20.0061063` | passed |
 | b4-busy-requeue ac1 | Old code: three attempts in place, then drop | `ALongLock_IsRequeued_AndTheFileIsIndexed` | `executor.DigestCalls should be 1 but was 3` | passed |
-| b4-busy-requeue ac2 | Old code: `_pending` keeps only the last event | `ARenameThenAnEdit_StillRemovesTheOldPath` (both orders), `ADirectoryRename_RemovesTheOldDirectory` | `DeletedPaths should contain (acme, .../a.md) but was actually [(acme, .../b.md)]`; other order: `TimeoutException` | passed |
+| b4-busy-requeue ac2 | Old code: `_pending` keeps only the last event | `ARenameThenAnEdit_StillRemovesTheOldPath` (both orders) | `DeletedPaths should contain (acme, .../a.md) but was actually [(acme, .../b.md)]`; other order: `TimeoutException` | passed |
+| b4-busy-requeue ac2, directory | A rename marks only the new path | `ADirectoryRename_RemovesTheOldDirectory` | `DeletedPaths should be [(acme, .../old)] but was []` | passed |
 | b4-busy-requeue ac3 | Split the case-only rename too | `CaseOnlyRename_LeavesOnlyTheNewSpelling` | `DeletedPaths should contain an element satisfying Equals(d.Item2, oldFile, Ordinal) but does not` | passed |
 | b4-busy-requeue ac4 | Review by somebody other than the author | `review-tests` on the S4 diff | OPEN: not done by the author | OPEN |
 | b4-one-scan ac1 | Old code: no scan slot | `FiveWatches_ScanOneAtATime` | `max should be 1 but was 5` | passed |
@@ -26,7 +36,8 @@ Green for every row: `--filter-class '*Watch*' '*BackgroundWorkGate*' '*Feature*
 | Tick spins while every path is blocked | Tick at once while anything is pending | `EveryPathInBackoff_DoesNotSpin` | `policy.Asked should be 14066 but was 26300` | passed |
 | A lost claim spins | Requeue with no not-before time | `EveryClaimLost_WaitsForTheClock` | `Calls.Count should be 70 but was 16064` | passed |
 | Newer paths pass an older one | Take in dictionary order | `AnOlderPath_IsNotPassedByNewerPathsOfItsWatch` | `Count(old) should be 200 but was 192` | passed |
-| More watches than one batch starve | Old code: no bound | `MoreWatchesThanABatch_TheOnesLeftOutGoFirstNextTick` | `Calls.Count should be 128 but was 140` | passed |
+| More watches than one batch starve | No rotation cursor | `MoreWatchesThanABatch_TheOnesLeftOutGoFirstNextTick` | `Distinct().Count() should be 70 but was 64` | passed |
+| A cached watch lookup goes stale | Watch changes do not clear the cache | `AWatchAddedInsideAnother_TakesThePathsThatStillWait` | `Watches should be [a, a/inner] but was [a, a]` | passed |
 | A failed limit lookup loses paths | Old code | `ALimitLookupThatFails_KeepsThePaths` | `Calls.Count should be 3 but was 0` | passed |
 | VACUUM starts inside a flood | `HasPendingDigests` returns false | `HasPendingDigests_CountsQueuedPendingAndRunning` | `HasPendingDigests should be True but was False` | passed |
 | A requeue replaces a newer event | The requeued event wins | `ARequeue_DoesNotReplaceANewerPendingEvent` | `OldPath should be .../foo.md but was null` | passed |

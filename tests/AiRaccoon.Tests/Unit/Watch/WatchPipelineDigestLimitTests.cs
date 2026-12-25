@@ -49,6 +49,25 @@ public sealed class WatchPipelineDigestLimitTests : IDisposable
     }
 
     [Fact]
+    public async Task AWatchAddedInsideAnother_TakesThePathsThatStillWait()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pipeline = Pipeline();
+        var outer = Watch(pipeline, "a");
+        _executor.Outcome = new WatchDigestOutcome(null, ClaimLost: true);
+        pipeline.Enqueue(new WatchEvent(Project, Path.Combine(outer, "inner", "f.md"), WatchEventKind.Changed));
+        await pipeline.TickOnceAsync(ct);
+        // The lost claim waits one interval: this tick looks the path up and leaves it.
+        await pipeline.TickOnceAsync(ct);
+
+        var inner = Watch(pipeline, Path.Combine("a", "inner"));
+        _stack.Time.Advance(WatchPipeline.TickInterval);
+        await pipeline.TickOnceAsync(ct);
+
+        _executor.Watches.ToList().ShouldBe([outer, inner]);
+    }
+
+    [Fact]
     public async Task AnOlderPath_IsNotPassedByNewerPathsOfItsWatch()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -216,6 +235,8 @@ public sealed class WatchPipelineDigestLimitTests : IDisposable
     {
         public ConcurrentQueue<string> Calls { get; } = new();
 
+        public ConcurrentQueue<string> Watches { get; } = new();
+
         public Func<string, Task> Behaviour { get; set; } = _ => Task.CompletedTask;
 
         public WatchDigestOutcome Outcome { get; set; }
@@ -223,6 +244,7 @@ public sealed class WatchPipelineDigestLimitTests : IDisposable
         public async Task<WatchDigestOutcome> DigestAsync(string projectId, string watchPath, string filePath,
             WatchEventKind kind, string? oldPath, CancellationToken cancellationToken = default)
         {
+            Watches.Enqueue(watchPath);
             Calls.Enqueue(filePath);
             await Behaviour(filePath);
             return Outcome;
