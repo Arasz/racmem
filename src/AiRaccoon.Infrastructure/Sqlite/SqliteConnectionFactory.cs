@@ -463,11 +463,13 @@ public sealed partial class SqliteConnectionFactory(
         return connection;
     }
 
-    /// <summary>A key, held only as its SHA-256, and the sidecar record it reproduced.</summary>
+    /// <summary>A key, held only as a fingerprint salted per process, and the sidecar record it reproduced.</summary>
     private sealed record VerifiedKey(byte[] KeyHash, KeyCheckRecord Record)
     {
+        private static readonly byte[] Salt = RandomNumberGenerator.GetBytes(32);
+
         public static VerifiedKey Of(string key, KeyCheckRecord record) =>
-            new(SHA256.HashData(Encoding.UTF8.GetBytes(key)), record);
+            new(HKDF.DeriveKey(HashAlgorithmName.SHA256, Encoding.UTF8.GetBytes(key), 32, Salt), record);
 
         public bool Matches(VerifiedKey other) =>
             CryptographicOperations.FixedTimeEquals(KeyHash, other.KeyHash) &&
