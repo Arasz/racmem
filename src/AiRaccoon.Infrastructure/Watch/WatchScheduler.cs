@@ -1,17 +1,18 @@
 namespace AiRaccoon.Infrastructure.Watch;
 
 /// <summary>
-///     Runs digest jobs with per-project concurrency gates (resolved from watch.concurrency.*,
-///     default 4, clamped 1-16) and round-robin admission across watches so one watch's flood
-///     cannot starve others (docs/features/file-watcher/file-watcher.feature rule 12).
+///     Runs digest jobs, at most <see cref="MaxDigests" /> at once in the process and at most
+///     min(watch.concurrency.*, <see cref="MaxDigests" />) per project, with round-robin admission across
+///     watches so one watch's flood cannot starve others (docs/features/file-watcher/file-watcher.feature rule 12).
 /// </summary>
 public sealed class WatchScheduler : IWatchScheduler
 {
-    private const int DefaultConcurrency = 4;
-    private const int MaxConcurrency = 16;
-    private readonly Lock _gate = new();
+    /// <summary>The process-wide digest limit (ADR-0174 amendment).</summary>
+    private const int MaxDigests = 4;
 
-    private readonly Dictionary<string, ProjectGate> _projectGates = [with(StringComparer.Ordinal)];
+    private const int DefaultConcurrency = 4;
+
+    private readonly SemaphoreSlim _digests = new(MaxDigests, MaxDigests);
 
     public async Task RunBatchAsync(
         IReadOnlyList<WatchJob> jobs,
@@ -19,22 +20,48 @@ public sealed class WatchScheduler : IWatchScheduler
         Func<WatchJob, CancellationToken, Task> runJob,
         CancellationToken cancellationToken = default)
     {
-        if (jobs.Count == 0)
+        var waiting = OrderRoundRobin(jobs).ToList();
+        var running = new Dictionary<Task, string>();
+        var active = new Dictionary<string, int>(StringComparer.Ordinal);
+        var started = new List<Task>(jobs.Count);
+        try
         {
-            return;
-        }
+            while (waiting.Count > 0)
+            {
+                foreach (var done in running.Keys.Where(static t => t.IsCompleted).ToArray())
+                {
+                    active[running[done]]--;
+                    running.Remove(done);
+                }
 
-        var ordered = OrderRoundRobin(jobs);
-        var tasks = new List<Task>(jobs.Count);
-        foreach (var job in ordered)
+                // The first job whose project has room: a full project never holds back the others.
+                var next = waiting.FindIndex(j =>
+                    active.GetValueOrDefault(j.Event.ProjectId) < LimitFor(j.Event.ProjectId, concurrencyByProject));
+                if (next < 0)
+                {
+                    await Task.WhenAny(running.Keys);
+                    continue;
+                }
+
+                await _digests.WaitAsync(cancellationToken);
+                var job = waiting[next];
+                waiting.RemoveAt(next);
+                var projectId = job.Event.ProjectId;
+                active[projectId] = active.GetValueOrDefault(projectId) + 1;
+                // No token here: a task cancelled before it starts would never release its slot.
+                var task = Task.Run(() => RunGuardedAsync(job, runJob, cancellationToken), CancellationToken.None);
+                running[task] = projectId;
+                started.Add(task);
+            }
+        }
+        finally
         {
-            var gate = GateFor(job.Event.ProjectId, concurrencyByProject);
-            await gate.WaitAsync(cancellationToken);
-            tasks.Add(Task.Run(() => RunGuardedAsync(job, gate, runJob, cancellationToken), cancellationToken));
+            await Task.WhenAll(started);
         }
-
-        await Task.WhenAll(tasks);
     }
+
+    private static int LimitFor(string projectId, IReadOnlyDictionary<string, int> concurrencyByProject) =>
+        Math.Clamp(concurrencyByProject.GetValueOrDefault(projectId, DefaultConcurrency), 1, MaxDigests);
 
     /// <summary>Interleaves one job per watch per round (first-seen watch order).</summary>
     internal static IReadOnlyList<WatchJob> OrderRoundRobin(IReadOnlyList<WatchJob> jobs)
@@ -74,8 +101,8 @@ public sealed class WatchScheduler : IWatchScheduler
 
     private static string WatchKey(WatchJob job) => $"{job.Event.ProjectId}\0{job.WatchPath}";
 
-    private static async Task RunGuardedAsync(WatchJob job, SemaphoreSlim gate,
-        Func<WatchJob, CancellationToken, Task> runJob, CancellationToken cancellationToken)
+    private async Task RunGuardedAsync(WatchJob job, Func<WatchJob, CancellationToken, Task> runJob,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -83,28 +110,7 @@ public sealed class WatchScheduler : IWatchScheduler
         }
         finally
         {
-            gate.Release();
+            _digests.Release();
         }
     }
-
-    private SemaphoreSlim GateFor(string projectId, IReadOnlyDictionary<string, int> concurrencyByProject)
-    {
-        var limit = Math.Clamp(concurrencyByProject.GetValueOrDefault(projectId, DefaultConcurrency), 1,
-            MaxConcurrency);
-        lock (_gate)
-        {
-            if (_projectGates.TryGetValue(projectId, out var existing) && existing.Limit == limit)
-            {
-                return existing.Gate;
-            }
-
-            // A changed limit (watch concurrency set between batches) replaces the gate —
-            // the next batch runs at the new concurrency, not the first batch's limit.
-            var gate = new SemaphoreSlim(limit, limit);
-            _projectGates[projectId] = new ProjectGate(gate, limit);
-            return gate;
-        }
-    }
-
-    private readonly record struct ProjectGate(SemaphoreSlim Gate, int Limit);
 }

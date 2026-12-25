@@ -473,7 +473,7 @@ public sealed class WatchCatchUpTests
         stack.Memory.Ingested.ShouldBeEmpty();
 
         await scan;
-        await stack.Pipeline.TickOnceAsync(TestContext.Current.CancellationToken);
+        await stack.Pipeline.DrainAsync(TestContext.Current.CancellationToken);
         stack.Memory.Ingested.Count.ShouldBe(200);
     }
 

@@ -45,7 +45,13 @@ public interface IWatchPipeline
 
     IReadOnlyList<WatchStatus> GetStatuses(string projectId);
 
-    /// <summary>Loop: tick every second until cancelled; a failing iteration never kills the loop.</summary>
+    /// <summary>True while an event is queued, a path is pending (backoff included) or a digest is running.</summary>
+    bool HasPendingDigests { get; }
+
+    /// <summary>
+    ///     Loop: tick every second, or at once while due paths are left over, until cancelled; a failing
+    ///     iteration never kills the loop.
+    /// </summary>
     Task RunAsync(CancellationToken cancellationToken);
 }
 
@@ -67,7 +73,7 @@ public sealed partial class WatchPipeline(
     private readonly BusyRetry busyRetry = new(DigestAttempts, TimeSpan.Zero, timeProvider);
     private readonly WatchFileFailures _fileFailures = new();
     private readonly Lock _gate = new();
-    private readonly Dictionary<WatchKey, WatchEvent> _pending = [];
+    private readonly Dictionary<WatchKey, Pending> _pending = [];
     private readonly Dictionary<WatchKey, WatchRuntimeState> _runtime = [];
     private readonly Dictionary<WatchKey, string> _lostWatchers = [];
     private readonly Dictionary<WatchKey, SortedDictionary<string, SkipReason>> _skipped = [];
@@ -76,7 +82,29 @@ public sealed partial class WatchPipeline(
     /// <summary>Three attempts per busy digest; the cost is the bank's own busy timeout, spent twice more.</summary>
     private const int DigestAttempts = 3;
 
+    private sealed record Pending(WatchEvent Event, long Order, DateTimeOffset NotBefore);
+
+    /// <summary>The most paths one tick hands to the scheduler, so a flood cannot hold back a quiet edit.</summary>
+    private const int TickBatchSize = 64;
+
+    private int _inFlight;
+    private bool _moreDue;
+    private long _order;
+    private WatchKey _lastServed = new(string.Empty, string.Empty);
+
     public static TimeSpan TickInterval { get; } = TimeSpan.FromSeconds(1);
+
+    /// <inheritdoc />
+    public bool HasPendingDigests
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _inFlight > 0 || _pending.Count > 0 || _events.Reader.TryPeek(out _);
+            }
+        }
+    }
 
     /// <summary>
     ///     Raised synchronously from <see cref="UnregisterWatch" />, the removal choke point.
@@ -195,14 +223,23 @@ public sealed partial class WatchPipeline(
         }
     }
 
-    /// <summary>Loop: tick every second until cancelled; a failing iteration never kills the loop.</summary>
+    /// <inheritdoc />
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
-                await Task.Delay(TickInterval, timeProvider, cancellationToken);
+                if (_moreDue)
+                {
+                    // Never chain ticks on the caller's stack: a batch can complete synchronously.
+                    await Task.Yield();
+                }
+                else
+                {
+                    await Task.Delay(TickInterval, timeProvider, cancellationToken);
+                }
+
                 await TickOnceAsync(cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -278,21 +315,59 @@ public sealed partial class WatchPipeline(
     /// <summary>One tick: fold channel events into pending, drain due paths to the scheduler, await the batch.</summary>
     internal async Task TickOnceAsync(CancellationToken cancellationToken)
     {
-        while (_events.Reader.TryRead(out var evt))
+        _moreDue = false;
+        var taken = TakeDue();
+        if (taken.Count == 0)
+        {
+            return;
+        }
+
+        var jobs = taken.ConvertAll(static t => t.Job);
+        try
+        {
+            IReadOnlyDictionary<string, int> concurrency;
+            try
+            {
+                concurrency = await ResolveConcurrencyAsync(jobs, cancellationToken);
+            }
+            catch
+            {
+                Restore(taken);
+                _moreDue = false;
+                throw;
+            }
+
+            await scheduler.RunBatchAsync(jobs, concurrency, RunJobAsync, cancellationToken);
+        }
+        finally
         {
             lock (_gate)
             {
-                _pending[new WatchKey(evt.ProjectId, evt.Path)] = evt;
+                _inFlight -= taken.Count;
             }
         }
+    }
 
+    /// <summary>
+    ///     Folds the queued events into the pending set, then removes up to <see cref="TickBatchSize" /> due
+    ///     paths: one per watch in turn, the oldest first, starting after the watch served last.
+    /// </summary>
+    private List<(WatchJob Job, WatchKey Key, Pending Entry)> TakeDue()
+    {
         var now = timeProvider.GetUtcNow();
-        var jobs = new List<WatchJob>();
+        var taken = new List<(WatchJob, WatchKey, Pending)>();
         lock (_gate)
         {
-            foreach (var (key, evt) in _pending)
+            while (_events.Reader.TryRead(out var evt))
             {
-                var watchPath = FindContainingWatch(key.ProjectId, evt.Path);
+                Fold(evt);
+            }
+
+            var due = new Dictionary<WatchKey, List<(WatchKey Key, Pending Entry)>>();
+            var dueCount = 0;
+            foreach (var (key, entry) in _pending)
+            {
+                var watchPath = FindContainingWatch(key.ProjectId, entry.Event.Path);
                 if (watchPath is null)
                 {
                     _pending.Remove(key);
@@ -309,26 +384,88 @@ public sealed partial class WatchPipeline(
                     continue;
                 }
 
-                _pending.Remove(key);
-                jobs.Add(new WatchJob(evt, watchPath));
+                if (entry.NotBefore > now)
+                {
+                    continue;
+                }
+
+                var watch = new WatchKey(key.ProjectId, watchPath);
+                if (!due.TryGetValue(watch, out var paths))
+                {
+                    due[watch] = paths = [];
+                }
+
+                paths.Add((key, entry));
+                dueCount++;
             }
+
+            var watches = due.Keys.OrderBy(static w => w.ProjectId, StringComparer.Ordinal)
+                .ThenBy(static w => w.Path, StringComparer.Ordinal).ToList();
+            var first = watches.FindIndex(IsAfterLastServed);
+            if (first > 0)
+            {
+                watches = [.. watches[first..], .. watches[..first]];
+            }
+
+            var queues = watches.ConvertAll(w => (Watch: w, Paths: new Queue<(WatchKey Key, Pending Entry)>(
+                due[w].OrderBy(static p => p.Entry.Order).Take(TickBatchSize))));
+            var target = Math.Min(TickBatchSize, dueCount);
+            while (taken.Count < target)
+            {
+                foreach (var (watch, paths) in queues)
+                {
+                    if (taken.Count == target || !paths.TryDequeue(out var path))
+                    {
+                        continue;
+                    }
+
+                    _pending.Remove(path.Key);
+                    taken.Add((new WatchJob(path.Entry.Event, watch.Path), path.Key, path.Entry));
+                    _lastServed = watch;
+                }
+            }
+
+            _inFlight += taken.Count;
+            _moreDue = dueCount > taken.Count;
         }
 
-        if (jobs.Count == 0)
-        {
-            return;
-        }
-
-        var concurrency = await ResolveConcurrencyAsync(jobs, cancellationToken);
-        await scheduler.RunBatchAsync(jobs, concurrency, RunJobAsync, cancellationToken);
+        return taken;
     }
 
-    /// <summary>Puts an event back in the pending set, so the next tick offers it to the scheduler again.</summary>
+    private bool IsAfterLastServed(WatchKey watch)
+    {
+        var byProject = string.CompareOrdinal(watch.ProjectId, _lastServed.ProjectId);
+        return byProject > 0 || byProject == 0 && string.CompareOrdinal(watch.Path, _lastServed.Path) > 0;
+    }
+
+    /// <summary>A newer event for a pending path takes its place in the queue and keeps its not-before time.</summary>
+    private void Fold(WatchEvent evt)
+    {
+        var key = new WatchKey(evt.ProjectId, evt.Path);
+        _pending[key] = _pending.TryGetValue(key, out var waiting)
+            ? waiting with { Event = evt }
+            : new Pending(evt, ++_order, default);
+    }
+
+    /// <summary>Puts taken paths back when nothing ran them.</summary>
+    private void Restore(List<(WatchJob Job, WatchKey Key, Pending Entry)> taken)
+    {
+        lock (_gate)
+        {
+            foreach (var (_, key, entry) in taken)
+            {
+                _pending[key] = entry;
+            }
+        }
+    }
+
+    /// <summary>Puts an event back in the pending set; it is offered again after one tick interval.</summary>
     private void Requeue(WatchEvent evt)
     {
         lock (_gate)
         {
-            _pending[new WatchKey(evt.ProjectId, evt.Path)] = evt;
+            _pending[new WatchKey(evt.ProjectId, evt.Path)] =
+                new Pending(evt, ++_order, timeProvider.GetUtcNow() + TickInterval);
         }
     }
 

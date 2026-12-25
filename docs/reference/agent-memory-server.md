@@ -320,7 +320,7 @@ watches (3), workspaces (3), projects (2), and decisions (10). Decision tools re
 - **File watching:** watching is enabled per project (or `*`) with
   `racmem settings watch enable|disable {project-id|*} {true|false}`, restricted to a scope
   allowlist (`settings security scope add|remove|list`) and a concurrency cap (`settings watch
-  concurrency {project-id|*} {1..16}`, default 4) — all CLI-only, except `watch registered`,
+  concurrency {project-id|*} {1..16}`, default 4, effective limit min(setting, 4)) — all CLI-only, except `watch registered`,
   which stays top-level. Quote the `*` wildcard in the
   shell (`'*'`); an unquoted `*` expands into the current directory's files and the CLI
   reports each as an unrecognized argument. The `settings watch` family CONFIGURES watching —

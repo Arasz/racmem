@@ -468,7 +468,7 @@ public sealed class WatchIntegrationTests
         {
             var results = await stack.SearchAsync("zephyrword299", TestContext.Current.CancellationToken);
             var current = await stack.Service.StatusAsync(Project, TestContext.Current.CancellationToken);
-            return results.Any() && current.Count == 1 && current[0].State == WatchState.Healthy;
+            return results.Any() && !stack.Pipeline.HasPendingDigests && current.Count == 1 && current[0].State == WatchState.Healthy;
         }, TestContext.Current.CancellationToken)).ShouldBeTrue("large-dir scan did not finish");
         (await stack.CountEntriesUnderAsync(stack.WatchDir, TestContext.Current.CancellationToken))
             .ShouldBeGreaterThanOrEqualTo(300);

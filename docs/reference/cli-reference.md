@@ -233,7 +233,7 @@ This node configures watching. It registers nothing: `watch add` registers a wat
 | Command | Purpose |
 |---|---|
 | `settings watch enable {project-id\|*} {true\|false}` / `disable …` | Enables or disables watching for a target |
-| `settings watch concurrency {project-id\|*} {1..16}` | Watcher concurrency, default `4` |
+| `settings watch concurrency {project-id\|*} {1..16}` | Watcher concurrency for one project, default `4`; effective limit is min(setting, 4) |
 | `settings watch remove {project-id\|*}` | Removes every watch config row for a target |
 | `settings watch list` | Each target's watch configuration: enabled, concurrency, scope |
 
