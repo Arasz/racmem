@@ -9,6 +9,7 @@ Feature: All background work goes through a two-lane executor
       Given a timer, a file event, a write or a tool call
       When it has background work to start
       Then it only puts a request in a topic
+      # Digests and folder scans are exempt (ADR-0174, amendment 2026-12-25): the watch scheduler runs them.
 
     Scenario: New code starts its own background loop
       Given a loop, timer or task that is not on the approved list

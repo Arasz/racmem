@@ -34,7 +34,7 @@ public sealed partial class MaintenanceJobRunner(
 {
     private readonly JobRetryDelays _delays = retryDelays ?? new JobRetryDelays(timeProvider);
 
-    // Each attempt already waits the bank's busy timeout, so two bound a shutdown.
+    // Each attempt waits the bank's 5 s busy timeout or more, so two can use the whole 10 s shutdown window.
     private readonly BusyRetry _stampRetry = new(2, TimeSpan.Zero, timeProvider);
 
     /// <summary>Asks every job whether it is due and runs none of them.</summary>

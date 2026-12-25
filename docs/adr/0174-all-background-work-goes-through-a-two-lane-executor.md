@@ -221,7 +221,7 @@ The cause of the reported 1000 % CPU use is still not proven. This amendment doe
 
 ## Consequences
 
-- Indexing after a mass edit takes longer, because at most 4 digests run at once. The owner accepts delays.
+- Indexing after a mass edit takes longer, because at most 4 digests run at once (planned, slice S4). The owner accepts delays.
 - A repair that a user asks for waits for its turn in lane 2.
 - Vacuum can delay both lanes. Foreground writes can still hit the existing 5-second SQLite busy timeout.
 - Long lane 2 turns and failed log writes can still cause drops. A full buffer may retain roughly 30–100 MB

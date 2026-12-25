@@ -5,6 +5,7 @@ using Microsoft.Extensions.AI;
 using AiRaccoon.Setup;
 using AiRaccoon.Infrastructure.Maintenance;
 using AiRaccoon.Infrastructure.Embedding;
+using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Core.Projects;
 using AiRaccoon.Core.EventPump;
 using AiRaccoon.Infrastructure.Options;
@@ -212,7 +213,15 @@ public sealed class ModelMigrationOutboxTests : IAsyncLifetime
             await provider.GetRequiredService<IModelMigrationStore>()
                 .StartModelMigrationAsync("local", null, null, ct);
 
-            provider.GetRequiredService<IEventPump<ModelMigrationRequest>>().QueuedCount.ShouldBe(1);
+            // Only the embedding lane runs: no maintenance check gets a turn.
+            foreach (var topic in provider.GetRequiredService<ExecutorLanes>().Embedding)
+            {
+                await topic.RunOneAsync(ct);
+            }
+
+            await using var bank = await provider.GetRequiredService<ISqliteConnectionFactory>().OpenBankAsync(ct);
+            (await bank.ExecuteScalarAsync<long>(
+                "SELECT COUNT(*) FROM model_migration WHERE finished_at IS NOT NULL")).ShouldBe(1);
         }
         finally
         {
