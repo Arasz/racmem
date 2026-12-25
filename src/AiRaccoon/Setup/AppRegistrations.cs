@@ -266,16 +266,16 @@ internal static partial class AppRegistrations
             services.AddSingleton<LaneAdmission>();
             services.AddSingleton(static sp => new ExecutorLanes(
                 [
-                    sp.GetRequiredService<EmbedDrainTurn>().CreateTopic(),
-                    sp.GetRequiredService<ModelMigrationTurn>().CreateTopic()
+                    sp.GetRequiredService<ModelMigrationTurn>().CreateTopic(),
+                    sp.GetRequiredService<EmbedDrainTurn>().CreateTopic()
                 ],
                 [
+                    sp.GetRequiredService<LogFlusher>().CreateTopic(),
+                    sp.GetRequiredService<MetricsFlusher>().CreateTopic(),
                     sp.GetRequiredService<MaintenanceCheckTurn>().CreateTopic(),
                     sp.GetRequiredService<MaintenanceJobTurn>().CreateTopic(),
                     sp.GetRequiredService<SweepTask>().CreateTopic(),
-                    sp.GetRequiredService<ExtractionTask>().CreateTopic(),
-                    sp.GetRequiredService<LogFlusher>().CreateTopic(),
-                    sp.GetRequiredService<MetricsFlusher>().CreateTopic()
+                    sp.GetRequiredService<ExtractionTask>().CreateTopic()
                 ],
                 sp.GetRequiredService<LaneAdmission>()));
             services.AddSingleton(static sp => sp.GetRequiredService<MaintenanceCheckTurn>().CreateTrigger());
