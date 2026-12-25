@@ -2,6 +2,9 @@ using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Infrastructure.Embedding;
 using AiRaccoon.Infrastructure.Sqlite;
+using AiRaccoon.Infrastructure.Ingestion;
+using AiRaccoon.Tests.TestHelpers;
+using Dapper;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -191,6 +194,112 @@ public sealed class EmbedDrainContinuousTests : IDisposable
             .ShouldBe(1, "the dropped self re-signal must be visible, not silently swallowed");
         await serviceScheduler.StopAsync(TestContext.Current.CancellationToken);
     }
+
+    [RetryFact]
+    public async Task ARefilledProject_DoesNotStarveOthers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await _factory.OpenBankAsync(ct);
+        await UseLocalProviderAsync(connection);
+        await SeedMemoryAsync(connection, "one", 4);
+        await SeedMemoryAsync(connection, "two", 4);
+        await SeedMemoryAsync(connection, null, 4);
+        var embedder = NewEntryEmbedder();
+
+        for (var turn = 0; turn < 8; turn++)
+        {
+            await embedder.EmbedPendingBatchAsync(connection, 4, ct);
+            await SeedMemoryAsync(connection, "one", 4);
+        }
+
+        (await connection.ExecuteScalarAsync<long>(
+            "SELECT COUNT(*) FROM entries WHERE embed_state = 'pending' AND project_id IS NOT 'one'")).ShouldBe(0);
+    }
+
+    [RetryFact]
+    public async Task ARefilledCodeProject_DoesNotStarveOthers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await _factory.OpenBankAsync(ct);
+        await connection.ExecuteAsync(
+            "INSERT INTO settings (key, value) VALUES (@model, '/models/x'), (@engine, 'test:local:/models/x')",
+            new { model = EmbeddingSettingsKeys.CodeModel, engine = EmbeddingSettingsKeys.CodeEngine });
+        await SeedCodeAsync(connection, "one", 4);
+        await SeedCodeAsync(connection, "two", 4);
+        var embedder = new CodeEmbedder(new FakeCodeEmbeddingService(), NullLogger<CodeEmbedder>.Instance,
+            new VecDimensionReconciler());
+
+        for (var turn = 0; turn < 6; turn++)
+        {
+            await embedder.EmbedPendingBatchAsync(connection, 4, ct);
+            await SeedCodeAsync(connection, "one", 4);
+        }
+
+        (await connection.ExecuteScalarAsync<long>(
+            "SELECT COUNT(*) FROM code_entries WHERE embed_state = 'pending' AND project_id = 'two'")).ShouldBe(0);
+    }
+
+    [RetryFact]
+    public async Task ABacklogOverThreeProjects_DrainsOnOneSignal()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await _factory.OpenBankAsync(ct);
+        await UseLocalProviderAsync(connection);
+        await SeedMemoryAsync(connection, "one", 44);
+        await SeedMemoryAsync(connection, "two", 43);
+        await SeedMemoryAsync(connection, "three", 43);
+        var pump = TestData.NewEmbedDrainPump();
+        var turn = new EmbedDrainTurn(pump, _factory, NewEntryEmbedder(), new SequencedCodeEmbedder(0),
+            new SqliteSettingsStore(_factory),
+            new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System), TimeProvider.System,
+            TestTelemetry.None, NullLogger<EmbedDrainTurn>.Instance);
+        using var cts = new CancellationTokenSource();
+        var scheduler = TestData.ExecuteAlone(turn);
+        await scheduler.StartAsync(cts.Token);
+
+        pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory));
+
+        var left = 130L;
+        for (var attempt = 0; attempt < 500 && left > 0; attempt++)
+        {
+            await Task.Delay(20, ct);
+            left = await connection.ExecuteScalarAsync<long>(
+                "SELECT COUNT(*) FROM entries WHERE embed_state = 'pending'");
+        }
+
+        left.ShouldBe(0);
+        await scheduler.StopAsync(ct);
+    }
+
+    private static EntryEmbedder NewEntryEmbedder() =>
+        new(new EntryEmbedderPoisonRowTests.PoisonEmbeddingService(), new SqliteModelMigrationLease(TimeProvider.System),
+            TimeProvider.System, new VecDimensionReconciler(), NoOpChunkBudgetReconciler.Instance,
+            new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System), TestTelemetry.None,
+            NullLogger<EntryEmbedder>.Instance);
+
+    private static Task UseLocalProviderAsync(SqliteConnection connection) =>
+        connection.ExecuteAsync("INSERT INTO settings (key, value) VALUES (@key, 'local')",
+            new { key = EmbeddingSettingsKeys.Provider });
+
+    /// <summary>Adds pending memory rows; a null project makes shared-tier rows.</summary>
+    private static Task SeedMemoryAsync(SqliteConnection connection, string? project, int rows) =>
+        connection.ExecuteAsync(
+            """
+            INSERT INTO entries (hash, path, value, scope, project_id, created_at, updated_at)
+            VALUES (@key, @key, @key, @scope, @project, 0, 0)
+            """,
+            Enumerable.Range(0, rows).Select(_ => new
+            {
+                key = Guid.NewGuid().ToString("N"), scope = project is null ? "shared" : "project", project
+            }));
+
+    private static Task SeedCodeAsync(SqliteConnection connection, string project, int rows) =>
+        connection.ExecuteAsync(
+            """
+            INSERT INTO code_entries (hash, path, value, source_file, line_start, line_end, project_id, created_at, updated_at)
+            VALUES (@key, @key, @key, @key, 1, 1, @project, 0, 0)
+            """,
+            Enumerable.Range(0, rows).Select(_ => new { key = Guid.NewGuid().ToString("N"), project }));
 
     /// <summary>Returns a scripted sequence of row counts, one per call (the last value repeats
     /// past the end). <see cref="Calls" /> pins the <c>limit</c> each call actually received, not

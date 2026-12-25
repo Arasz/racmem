@@ -43,6 +43,10 @@ public sealed partial class EntryEmbedder(
 
     private const string BundledModel = "bundled";
 
+    // The normal drain only: the migration loop reads the whole backlog and does not rotate.
+    private readonly ProjectRotation _rotation =
+        new(MemorySql.SelectPendingForEmbedAfterProject, MemorySql.SelectAllPendingForEmbed);
+
     /// <summary>
     ///     Spent once this process force-opened its one budget-drift migration: a run whose retryable
     ///     skips withhold the <c>embedding.chunkBudget</c> stamp waits for the next server start to retry (P1c).
@@ -329,8 +333,7 @@ public sealed partial class EntryEmbedder(
             return default;
         }
 
-        var batch = (await connection.QueryAsync<EmbedRow>(Def(MemorySql.SelectAllPendingForEmbed,
-            new { limit }, cancellationToken))).ToList();
+        var batch = await _rotation.SelectAsync<EmbedRow>(connection, limit, cancellationToken);
         return new EmbedBatch(batch.Count, await EmbedAsync(connection, batch, cancellationToken));
     }
 
@@ -739,9 +742,11 @@ public sealed partial class EntryEmbedder(
         public TimeSpan Age(long now) => TimeSpan.FromSeconds(Math.Max(0, now - (StartedAt ?? now)));
     }
 
-    internal sealed record EmbedRow
+    internal sealed record EmbedRow : IPendingRow
     {
         public long Id { get; init; }
+
+        public string? ProjectId { get; init; }
 
         public string Value { get; init; } = "";
 

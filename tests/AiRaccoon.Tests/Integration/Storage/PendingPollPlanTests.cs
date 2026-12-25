@@ -58,4 +58,29 @@ public sealed class PendingPollPlanTests : IDisposable
 
         plan.ShouldContain(d => d.Contains(index, StringComparison.Ordinal), string.Join(" | ", plan));
     }
+
+    [RetryTheory]
+    [InlineData(nameof(MemorySql.SelectAllPendingForEmbed))]
+    [InlineData(nameof(MemorySql.SelectAllPendingCodeForEmbed))]
+    [InlineData(nameof(MemorySql.SelectPendingForEmbedAfterProject))]
+    [InlineData(nameof(MemorySql.SelectPendingCodeForEmbedAfterProject))]
+    public async Task PendingSelect_OnAnAnalyzedBank_NeitherScansNorSorts(string statement)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var sql = (string)typeof(MemorySql).GetField(statement)!.GetValue(null)!;
+        await using (var seed = await _factory.OpenBankAsync(ct))
+        {
+            await seed.ExecuteAsync(new CommandDefinition(SeedEmbeddedRows, cancellationToken: ct));
+            await new VacuumJob().RunAsync(seed, ct);
+        }
+
+        await using var connection = await _factory.OpenBankAsync(ct);
+        var plan = (await connection.QueryAsync<(long Id, long Parent, long NotUsed, string Detail)>(
+                new CommandDefinition($"EXPLAIN QUERY PLAN {sql}", new { limit = 128, after = "acme" },
+                    cancellationToken: ct)))
+            .Select(r => r.Detail).ToList();
+
+        plan.ShouldNotContain(d => d.Contains("SCAN", StringComparison.Ordinal)
+            || d.Contains("TEMP B-TREE", StringComparison.Ordinal), string.Join(" | ", plan));
+    }
 }
