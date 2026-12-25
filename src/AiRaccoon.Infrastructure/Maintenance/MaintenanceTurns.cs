@@ -104,23 +104,35 @@ public sealed class MaintenanceJobTurn(
             return;
         }
 
-        if (outcome.Error is { } error)
-        {
-            throw new InvalidOperationException($"Maintenance job '{job.Name}' failed: {error}");
-        }
-
+        // Before the throw: a run whose stamp failed still created its rows.
         if (outcome.CreatedWork)
         {
             embeds.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory));
             embeds.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Code));
         }
+
+        if (outcome.Error is { } error)
+        {
+            throw new InvalidOperationException($"Maintenance job '{job.Name}' failed: {error}");
+        }
     }
 
-    private async Task<MaintenanceJobOutcome> RunInPassAsync(IOperationScope pass, IMaintenanceJob job,
+    private async Task<MaintenanceJobOutcome?> RunInPassAsync(IOperationScope pass, IMaintenanceJob job,
         CancellationToken cancellationToken)
     {
+        var (bank, failure) = await runner.OpenForJobAsync(factory, job, cancellationToken);
+        if (bank is null && failure is null)
+        {
+            return null;
+        }
+
         pass.NoteWork();
-        await using var connection = await factory.OpenBankAsync(cancellationToken);
+        if (bank is null)
+        {
+            return failure;
+        }
+
+        await using var connection = bank;
         return await runner.RunJobAsync(connection, job, cancellationToken);
     }
 }
@@ -166,7 +178,18 @@ public sealed class ModelMigrationTurn(
     private async Task<(bool Ran, MaintenanceJobOutcome? Outcome)> RunInPassAsync(IOperationScope pass,
         CancellationToken cancellationToken)
     {
-        await using var connection = await factory.OpenBankAsync(cancellationToken);
+        var (bank, openFailure) = await runner.OpenForJobAsync(factory, _job, cancellationToken);
+        if (bank is null)
+        {
+            if (openFailure is not null)
+            {
+                pass.NoteWork();
+            }
+
+            return (false, openFailure);
+        }
+
+        await using var connection = bank;
         var asked = await runner.AskForWorkAsync(connection, _job, cancellationToken);
         var outcome = asked.Failure;
         if (asked.HasWork)
