@@ -11,5 +11,5 @@
 - CI: build-slow sometimes hits its 20 minute limit (known hang). Not fixed.
 - Not started: b3, b4-*, b5, b6 (1 h vacuum check), phase C, d1-d4, join, benchmark gate.
 - Benchmark: campaign not run. Background load reached 37-46%, target 60%. Ramp, full run and 600 MB bank not verified.
-- Open decision: generator slip limit 25 ms (recommended) or 10 ms.
+- Ruled 2026-12-25 (owner): generator slip limit 25 ms. Run the campaign with --slip-ms 25.
 - The task-graph step statuses were not updated; use this file.
