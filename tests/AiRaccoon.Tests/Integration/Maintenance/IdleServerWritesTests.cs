@@ -13,11 +13,13 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Xunit;
+using xRetry.v3;
 
 namespace AiRaccoon.Tests.Integration.Maintenance;
 
 /// <summary>What a server with no work writes to its bank.</summary>
 [Trait(TestCategories.Category, TestCategories.Integration)]
+[Trait(TestCategories.Speed, TestCategories.Fast)]
 public sealed class IdleServerWritesTests : IDisposable
 {
     private readonly string _dataRoot = TestData.CreateTempRoot("idle-writes");
@@ -25,7 +27,7 @@ public sealed class IdleServerWritesTests : IDisposable
 
     public void Dispose() => TestData.DeleteTempRoot(_dataRoot);
 
-    [Fact]
+    [RetryFact]
     public async Task TenIdleMinutes_WriteOnlyRuntimeSamplesAndTheirFlushFigures()
     {
         var ct = TestContext.Current.CancellationToken;

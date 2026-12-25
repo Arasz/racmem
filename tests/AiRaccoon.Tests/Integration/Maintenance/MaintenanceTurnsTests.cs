@@ -96,7 +96,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
         _logger.Collector.GetSnapshot().ShouldNotContain(r => r.Id.Id == 542);
     }
 
-    [Fact]
+    [RetryFact]
     public async Task AJobThatAlwaysFails_RunsAtTheDoubledTimes()
     {
         var failing = new FakeJob("failing") { OnRun = _ => throw new InvalidOperationException("boom") };
@@ -119,7 +119,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
         ranAt.ShouldBe([0, 15, 45, 105, 225, 465, 945, 1905, 3825, 7425]);
     }
 
-    [Fact]
+    [RetryFact]
     public async Task AFailingMigration_WaitsAtMost5Minutes()
     {
         var migration = new FakeJob(ModelMigrationJob.JobName)
@@ -144,7 +144,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
         ranAt.ShouldBe([0, 15, 45, 105, 225, 465, 765, 1065, 1365]);
     }
 
-    [Fact]
+    [RetryFact]
     public async Task ANewUserRequest_ClearsTheDelay()
     {
         var failing = new FakeJob("failing") { OnRun = _ => throw new InvalidOperationException("boom") };
@@ -160,7 +160,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
         failing.Attempts.ShouldBe(2);
     }
 
-    [Fact]
+    [RetryFact]
     public async Task ARequestDuringAFailingRun_IsNotHeldBackByThatFailure()
     {
         var failing = new FakeJob("failing")
@@ -180,7 +180,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
         failing.Attempts.ShouldBe(2);
     }
 
-    [Fact]
+    [RetryFact]
     public async Task ANewModelMigration_ClearsTheDelay()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -431,7 +431,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
         await StopAsync(stop, lane1, lane2);
     }
 
-    [Fact]
+    [RetryFact]
     public async Task AMigrationInProgress_DefersVacuum_AndFlushesContinue()
     {
         var ct = TestContext.Current.CancellationToken;

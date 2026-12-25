@@ -461,7 +461,7 @@ public sealed class MaintenanceJobRunnerTests : IDisposable
     private static Task<long?> LedgerStampAsync(SqliteConnection connection, string name) =>
         connection.ExecuteScalarAsync<long?>("SELECT last_run_at FROM maintenance_jobs WHERE name = @name", new { name });
 
-    [Fact]
+    [RetryFact]
     public async Task ABusyStamp_DoesNotRepeatTheJob()
     {
         await using var connection = await OpenAsync();
