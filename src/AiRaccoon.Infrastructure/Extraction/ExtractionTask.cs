@@ -23,7 +23,7 @@ public sealed partial class ExtractionTask(
     IMeasurementRecorder recorder,
     IOperationTelemetry telemetry,
     ILogger<ExtractionTask> logger)
-    : ILaneTurn
+    : ILaneTurn, IDisposable
 {
     /// <summary>Span name and `operation` tag of one extraction pass.</summary>
     internal const string OperationName = "extraction.pass";
@@ -32,6 +32,9 @@ public sealed partial class ExtractionTask(
 
     private PerProjectPass<ExtractionPass> Passes => _perProject ??= new PerProjectPass<ExtractionPass>(telemetry,
         OperationName, OpenPassAsync, ExtractNextProjectAsync, Complete);
+
+    /// <summary>Reports a pass that shutdown left open.</summary>
+    public void Dispose() => _perProject?.Dispose();
 
     public ILaneTopic CreateTopic() => new LaneTopic<ExtractionRequest>("extraction", pump,
         (_, cancellationToken) => RunAsync(cancellationToken), TimeSpan.FromMinutes(5), timeProvider, recorder, logger);
@@ -130,7 +133,27 @@ public sealed partial class ExtractionTask(
     /// <summary>Proposes or promotes one project and returns how many memories it shared.</summary>
     private async Task<int> ExtractProjectAsync(ExtractionPass pass, string projectId, CancellationToken cancellationToken)
     {
-        var (mode, threshold, sharedIndex) = (pass.Mode, pass.Threshold, pass.SharedIndex);
+        // Read in every turn: a pass stays open across other work, and the user can stop sharing in it.
+        if (!ExtractionConfigKeys.ParseEnabled(
+                await store.GetSettingAsync(ExtractionConfigKeys.EnabledGlobal, cancellationToken)))
+        {
+            Log.Skipped(logger);
+            return 0;
+        }
+
+        var mode = ExtractionConfigKeys.ParseMode(
+            await store.GetSettingAsync(ExtractionConfigKeys.ModeGlobal, cancellationToken));
+        double? threshold = null;
+        if (mode == ExtractMode.Promote)
+        {
+            // Propose mode ignores the threshold (it stays a full-fidelity review tool). A store
+            // failure here fails this project closed: nothing is shared on a
+            // pass that could not read its own guard rail.
+            threshold = ExtractionConfigKeys.ParseAutoPromoteThreshold(
+                await store.GetSettingAsync(ExtractionConfigKeys.AutoPromoteThresholdGlobal, cancellationToken));
+        }
+
+        var sharedIndex = pass.SharedIndex;
         var promotedTotal = 0;
         if (mode == ExtractMode.Promote)
         {
@@ -173,7 +196,7 @@ public sealed partial class ExtractionTask(
         return promotedTotal;
     }
 
-    /// <summary>What every project of a pass shares, read once; null when there is nothing to do.</summary>
+    /// <summary>The project list and shared index, read once per pass; null when there is nothing to do.</summary>
     private async Task<PassPlan<ExtractionPass>?> OpenPassAsync(IOperationScope scope,
         CancellationToken cancellationToken)
     {
@@ -188,8 +211,6 @@ public sealed partial class ExtractionTask(
             return null;
         }
 
-        var mode = ExtractionConfigKeys.ParseMode(
-            await store.GetSettingAsync(ExtractionConfigKeys.ModeGlobal, cancellationToken));
         var projects = await store.GetProjectIdsAsync(cancellationToken);
         if (projects.Count == 0)
         {
@@ -197,19 +218,9 @@ public sealed partial class ExtractionTask(
             return null;
         }
 
-        double? threshold = null;
-        if (mode == ExtractMode.Promote)
-        {
-            // Propose mode ignores the threshold (it stays a full-fidelity review tool). A store
-            // failure here fails the whole pass closed: nothing is shared on a
-            // pass that could not read its own guard rail.
-            threshold = ExtractionConfigKeys.ParseAutoPromoteThreshold(
-                await store.GetSettingAsync(ExtractionConfigKeys.AutoPromoteThresholdGlobal, cancellationToken));
-        }
-
         var sharedIndex = await store.GetSharedIndexAsync(cancellationToken);
         return new PassPlan<ExtractionPass>(projects,
-            new ExtractionPass { Mode = mode, Threshold = threshold, SharedIndex = sharedIndex });
+            new ExtractionPass { SharedIndex = sharedIndex });
     }
 
     private async Task<TimeSpan> ReadStoredIntervalAsync(CancellationToken cancellationToken)
@@ -221,10 +232,6 @@ public sealed partial class ExtractionTask(
 
     private sealed class ExtractionPass
     {
-        public required ExtractMode Mode { get; init; }
-
-        public required double? Threshold { get; init; }
-
         public required SharedIndex SharedIndex { get; init; }
 
         public int Promoted { get; set; }

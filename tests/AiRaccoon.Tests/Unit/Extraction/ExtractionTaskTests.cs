@@ -689,8 +689,43 @@ public sealed class ExtractionTaskTests
         store.SharedIndexReads.ShouldBe(1);
     }
 
+    [Theory]
+    [InlineData(ExtractionConfigKeys.EnabledGlobal, "false", "p1")]
+    [InlineData(ExtractionConfigKeys.ModeGlobal, "propose", "p1")]
+    public async Task ASettingChangedMidPass_StopsSharingLaterProjects(string key, string value, string shared)
+    {
+        var queue = new FakePromotionQueue();
+        var (store, task, _) = ThreeProjectExtraction(_ => { }, queue);
+        store.Settings[ExtractionConfigKeys.ModeGlobal] = "promote";
+        var ct = TestContext.Current.CancellationToken;
+
+        await task.RunAsync(ct);
+        store.Settings[key] = value;
+        await task.RunAsync(ct);
+        await task.RunAsync(ct);
+
+        queue.PromoteCalls.SelectMany(call => call).ShouldBe([shared]);
+    }
+
+    [Fact]
+    public async Task AThresholdChangedMidPass_AppliesToTheNextProject()
+    {
+        var scores = new List<double?>();
+        var (store, task, _) = ThreeProjectExtraction(_ => { }, onScore: scores.Add);
+        store.Settings[ExtractionConfigKeys.ModeGlobal] = "promote";
+        store.Settings[ExtractionConfigKeys.AutoPromoteThresholdGlobal] = "2";
+        var ct = TestContext.Current.CancellationToken;
+
+        await task.RunAsync(ct);
+        store.Settings[ExtractionConfigKeys.AutoPromoteThresholdGlobal] = "4";
+        await task.RunAsync(ct);
+
+        scores.ShouldBe([2d, 4d]);
+    }
+
     private static (FakeExtractionStore Store, ExtractionTask Task, IEventPump<ExtractionRequest> Pump)
-        ThreeProjectExtraction(Action<string> onPropose)
+        ThreeProjectExtraction(Action<string> onPropose, FakePromotionQueue? queue = null,
+            Action<double?>? onScore = null)
     {
         var store = new FakeExtractionStore();
         store.Projects.Clear();
@@ -702,10 +737,11 @@ public sealed class ExtractionTaskTests
             .Returns(call =>
             {
                 onPropose(call.ArgAt<string>(0));
+                onScore?.Invoke(call.ArgAt<double?>(4));
                 return Task.FromResult<IReadOnlyList<ShareCandidate>>([]);
             });
         var pump = TestData.NewRequestPump<ExtractionRequest>();
-        return (store, new ExtractionTask(store, runner, new FakePromotionQueue(), pump,
+        return (store, new ExtractionTask(store, runner, queue ?? new FakePromotionQueue(), pump,
             new FakeTimeProvider(FixedNow), NoOpMeasurementRecorder.Instance, TestTelemetry.None,
             NullLogger<ExtractionTask>.Instance), pump);
     }

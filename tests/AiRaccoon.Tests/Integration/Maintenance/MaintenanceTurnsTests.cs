@@ -571,6 +571,29 @@ public sealed class MaintenanceTurnsTests : IDisposable
     }
 
     [RetryFact]
+    public async Task ACheckWhoseBankDoesNotOpen_WarnsEachTickWithoutAnError()
+    {
+        var broken = BrokenFactory(out var opens);
+        var topic = new MaintenanceCheckTurn(broken, Runner(), [new FakeJob("closed")], _checks, _jobRequests,
+            _migrations, _time, _recorder, _telemetry, new FakeLogger<MaintenanceCheckTurn>(_logger.Collector))
+            .CreateTopic();
+
+        for (var tick = 0; tick < 4; tick++)
+        {
+            _checks.TryEnqueue(new MaintenanceCheckRequest());
+            // Bounded: a topic that retries puts the request back and runs it again.
+            for (var turn = 0; turn < 5 && await topic.RunOneAsync(TestContext.Current.CancellationToken); turn++)
+            {
+            }
+
+            _time.Advance(TimeSpan.FromSeconds(15));
+        }
+
+        opens().ShouldBe(4);
+        AssertWarnedWithoutError(4);
+    }
+
+    [RetryFact]
     public async Task AJobThatCreatedWork_ButWasNotStamped_QueuesTheEmbedDrain()
     {
         var creating = new FakeJob("creating") { CreatesWork = true };

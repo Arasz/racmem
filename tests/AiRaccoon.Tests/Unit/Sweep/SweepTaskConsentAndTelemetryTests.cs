@@ -120,6 +120,21 @@ public sealed class SweepTaskConsentAndTelemetryTests
         store.Deleted.ShouldNotContain(("broken-proj", "hash-broken"));
     }
 
+    [Fact]
+    public async Task APassLeftOpenAtShutdown_IsReportedAsAbandoned()
+    {
+        using var probe = new BackgroundTelemetryProbe(SweepTask.OperationName);
+        var (store, service) = NewStack(probe.Telemetry);
+        store.Projects.Clear();
+        store.Projects.AddRange(["acme", "beta"]);
+        await service.RunAsync(TestContext.Current.CancellationToken);
+        probe.Spans.ShouldBeEmpty();
+
+        service.Dispose();
+
+        probe.Spans.ShouldHaveSingleItem();
+    }
+
     // ---- H7: span emission ----
 
     [Fact]

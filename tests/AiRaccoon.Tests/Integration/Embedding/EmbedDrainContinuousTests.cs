@@ -239,15 +239,18 @@ public sealed class EmbedDrainContinuousTests : IDisposable
             "SELECT COUNT(*) FROM code_entries WHERE embed_state = 'pending' AND project_id = 'two'")).ShouldBe(0);
     }
 
-    [RetryFact]
-    public async Task ABacklogOverThreeProjects_DrainsOnOneSignal()
+    [RetryTheory]
+    [InlineData(44, 43, 43)]
+    // The first batch is one project's full budget; the second is short only past the cursor and has to wrap.
+    [InlineData(136, 5, 5)]
+    public async Task ABacklogOverThreeProjects_DrainsOnOneSignal(int first, int second, int third)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var connection = await _factory.OpenBankAsync(ct);
         await UseLocalProviderAsync(connection);
-        await SeedMemoryAsync(connection, "one", 44);
-        await SeedMemoryAsync(connection, "two", 43);
-        await SeedMemoryAsync(connection, "three", 43);
+        await SeedMemoryAsync(connection, "a", first);
+        await SeedMemoryAsync(connection, "b", second);
+        await SeedMemoryAsync(connection, "b2", third);
         var pump = TestData.NewEmbedDrainPump();
         var turn = new EmbedDrainTurn(pump, _factory, NewEntryEmbedder(), new SequencedCodeEmbedder(0),
             new SqliteSettingsStore(_factory),

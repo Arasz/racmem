@@ -15,7 +15,7 @@ internal sealed class PerProjectPass<TState>(
     string operation,
     Func<IOperationScope, CancellationToken, Task<PassPlan<TState>?>> open,
     Func<string, TState, CancellationToken, Task<int>> runProject,
-    Action<IOperationScope, int, TState> completed)
+    Action<IOperationScope, int, TState> completed) : IDisposable
     where TState : class
 {
     private IOperationScope? _scope;
@@ -78,6 +78,9 @@ internal sealed class PerProjectPass<TState>(
             await RunTurnAsync(cancellationToken);
         } while (HasMore);
     }
+
+    /// <summary>Closes an open pass as abandoned.</summary>
+    public void Dispose() => Close();
 
     private void Close()
     {

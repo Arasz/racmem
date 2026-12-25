@@ -22,7 +22,7 @@ public sealed partial class SweepTask(
     IMeasurementRecorder recorder,
     IOperationTelemetry telemetry,
     ILogger<SweepTask> logger)
-    : ILaneTurn
+    : ILaneTurn, IDisposable
 {
     /// <summary>Never a setting: a dry-run knob would turn the reaper into a no-op. The kill switch is sweep.enabled.</summary>
     private const bool DryRun = false;
@@ -33,6 +33,9 @@ public sealed partial class SweepTask(
 
     private PerProjectPass<SweepPass> Passes => _perProject ??= new PerProjectPass<SweepPass>(telemetry, OperationName,
         OpenPassAsync, SweepProjectAsync, Complete);
+
+    /// <summary>Reports a pass that shutdown left open.</summary>
+    public void Dispose() => _perProject?.Dispose();
 
     public ILaneTopic CreateTopic() => new LaneTopic<SweepRequest>("sweep", pump,
         (_, cancellationToken) => RunAsync(cancellationToken), TimeSpan.FromMinutes(1), timeProvider, recorder, logger);
@@ -66,6 +69,20 @@ public sealed partial class SweepTask(
         var failures = 0;
         try
         {
+            // Read in every turn: a pass stays open across other work, and the user can turn the sweep off in it.
+            if (!SweepConfigKeys.ParseEnabled(
+                    await store.GetSettingAsync(SweepConfigKeys.EnabledGlobal, cancellationToken)))
+            {
+                Log.Skipped(logger);
+                return 0;
+            }
+
+            // Read the threshold directly: it is a bank-global setting (ForgettingPolicyService's
+            // per-project Destructive gate exists for the caller's *consent to change it*, not for
+            // reading it) and a timer has no caller to gate in the first place.
+            var threshold = SweepThreshold.Parse(
+                await store.GetSettingAsync(SweepThreshold.SettingKey, cancellationToken));
+
             // H6: the same Destructive requirement trigger_maintenance action=memory_cleanup enforces at the MCP boundary
             // (full mode only) applies here — a project that has not consented to destructive
             // operations does not lose that consent just because the caller is a timer.
@@ -76,7 +93,7 @@ public sealed partial class SweepTask(
             }
             else
             {
-                var outcome = await sweeper.SweepAsync(projectId, pass.Threshold, DryRun, cancellationToken);
+                var outcome = await sweeper.SweepAsync(projectId, threshold, DryRun, cancellationToken);
                 pass.Deleted += LogDeletions(projectId, outcome);
             }
         }
@@ -106,7 +123,7 @@ public sealed partial class SweepTask(
         Log.RunCompleted(logger, projects, pass.Deleted);
     }
 
-    /// <summary>The kill-switch, threshold and project list, read once per pass; null when there is nothing to do.</summary>
+    /// <summary>The project list, read once per pass; null when the sweep is off or there is no project.</summary>
     private async Task<PassPlan<SweepPass>?> OpenPassAsync(IOperationScope scope,
         CancellationToken cancellationToken)
     {
@@ -118,12 +135,6 @@ public sealed partial class SweepTask(
             return null;
         }
 
-        // Read the threshold directly: it is a bank-global setting (ForgettingPolicyService's
-        // per-project Destructive gate exists for the caller's *consent to change it*, not for
-        // reading it) and a timer has no caller to gate in the first place.
-        var threshold = SweepThreshold.Parse(
-            await store.GetSettingAsync(SweepThreshold.SettingKey, cancellationToken));
-
         var projects = await store.GetProjectIdsAsync(cancellationToken);
         if (projects.Count == 0)
         {
@@ -131,7 +142,7 @@ public sealed partial class SweepTask(
             return null;
         }
 
-        return new PassPlan<SweepPass>(projects, new SweepPass { Threshold = threshold });
+        return new PassPlan<SweepPass>(projects, new SweepPass());
     }
 
     /// <summary>
@@ -185,8 +196,6 @@ public sealed partial class SweepTask(
 
     private sealed class SweepPass
     {
-        public required double Threshold { get; init; }
-
         public int Deleted { get; set; }
     }
 

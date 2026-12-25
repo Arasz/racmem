@@ -4,6 +4,7 @@ using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Embedding;
 using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Sqlite;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 
 namespace AiRaccoon.Infrastructure.Maintenance;
@@ -18,7 +19,7 @@ internal static class MaintenanceTelemetry
 ///     Queues one request for each due job, and always one for the model migration, which only the
 ///     embedding lane checks and runs.
 /// </summary>
-public sealed class MaintenanceCheckTurn(
+public sealed partial class MaintenanceCheckTurn(
     ISqliteConnectionFactory factory,
     MaintenanceJobRunner runner,
     IReadOnlyList<IMaintenanceJob> jobs,
@@ -44,7 +45,20 @@ public sealed class MaintenanceCheckTurn(
     private Task RunAsync(CancellationToken cancellationToken) =>
         telemetry.RunPassCountingFailuresAsync(MaintenanceTelemetry.OperationName, async (pass, token) =>
         {
-            await using var connection = await factory.OpenBankAsync(token);
+            SqliteConnection bank;
+            try
+            {
+                bank = await factory.OpenBankAsync(token);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The next tick is the retry: a thrown turn would log an Error on every third attempt.
+                Log.BankNotOpened(logger, ex);
+                pass.NoteWork();
+                return 1;
+            }
+
+            await using var connection = bank;
             var due = await runner.FindDueAsync(connection,
                 [.. jobs.Where(job => job.Name != ModelMigrationJob.JobName)], token);
             foreach (var job in due.Jobs)
@@ -60,6 +74,13 @@ public sealed class MaintenanceCheckTurn(
 
             return due.CheckFailures.Count;
         }, cancellationToken);
+
+    private static partial class Log
+    {
+        [LoggerMessage(EventId = 548, Level = LogLevel.Warning,
+            Message = "ai-raccoon: the maintenance check could not open the bank; it tries again at the next check")]
+        public static partial void BankNotOpened(ILogger logger, Exception exception);
+    }
 }
 
 /// <summary>Runs the one job a request names. A job that creates work also asks for both embed drains.</summary>

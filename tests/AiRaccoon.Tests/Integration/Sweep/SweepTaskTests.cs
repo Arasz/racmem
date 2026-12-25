@@ -201,9 +201,42 @@ public sealed class SweepTaskTests : IDisposable
         ran.ShouldBe(["p1", "p2", "p3"]);
     }
 
-    private (SweepTask Task, IEventPump<SweepRequest> Pump) ThreeProjectSweep(Action<string> onSweep)
+    [RetryFact]
+    public async Task ASweepTurnedOffMidPass_SweepsNoFurtherProject()
     {
+        var swept = new List<string>();
         var store = new FakeSweepStore();
+        var (task, _) = ThreeProjectSweep(swept.Add, store);
+        var ct = TestContext.Current.CancellationToken;
+
+        await task.RunAsync(ct);
+        store.Settings[SweepConfigKeys.EnabledGlobal] = "false";
+        await task.RunAsync(ct);
+        await task.RunAsync(ct);
+
+        swept.ShouldBe(["p1"]);
+    }
+
+    [RetryFact]
+    public async Task AThresholdChangedMidPass_AppliesToTheNextProject()
+    {
+        var thresholds = new List<double>();
+        var store = new FakeSweepStore();
+        store.Settings[SweepThreshold.SettingKey] = "0.5";
+        var (task, _) = ThreeProjectSweep(_ => { }, store, thresholds.Add);
+        var ct = TestContext.Current.CancellationToken;
+
+        await task.RunAsync(ct);
+        store.Settings[SweepThreshold.SettingKey] = "0.1";
+        await task.RunAsync(ct);
+
+        thresholds.ShouldBe([0.5, 0.1]);
+    }
+
+    private (SweepTask Task, IEventPump<SweepRequest> Pump) ThreeProjectSweep(Action<string> onSweep,
+        FakeSweepStore? settings = null, Action<double>? onThreshold = null)
+    {
+        var store = settings ?? new FakeSweepStore();
         store.Projects.Clear();
         store.Projects.AddRange(["p1", "p2", "p3"]);
         store.Settings[AccessModePolicy.GlobalSettingKey] = "full";
@@ -212,6 +245,7 @@ public sealed class SweepTaskTests : IDisposable
             .Returns(call =>
             {
                 onSweep(call.ArgAt<string>(0));
+                onThreshold?.Invoke(call.ArgAt<double>(1));
                 return Task.FromResult(new SweepOutcome([], []));
             });
         var pump = TestData.NewRequestPump<SweepRequest>();
