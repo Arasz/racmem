@@ -21,7 +21,7 @@ public interface IMaintenanceJob
     Task RefreshIntervalAsync(SqliteConnection connection, CancellationToken cancellationToken) => Task.CompletedTask;
 
     /// <summary>True when the job rewrites entry rows, so it must not run beside the embedding lane.</summary>
-    bool RewritesEntries => false;
+    bool NeedsEmbeddingLaneClosed => false;
 
     /// <summary>
     ///     Runs, returning true when it created rows that still need embedding. Only then does the

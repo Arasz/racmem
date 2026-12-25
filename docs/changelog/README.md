@@ -13,7 +13,6 @@ Newest first; add each release's line in the same PR that adds its file.
 
 - [6.3.0 — one executor runs most background work](6.3.0-one-executor-runs-background-work.md)
 - [6.2.0 — the data root can come from an environment variable](6.2.0-the-data-root-can-come-from-an-environment-variable.md)
-- [6.1.0 — one scheduler runs background tasks, starting with sweep](6.1.0-one-scheduler-runs-background-tasks.md)
 - [6.0.9 — the server records its own CPU, memory and I/O](6.0.9-the-server-records-its-cpu-memory-and-io.md)
 - [6.0.8 — a source-file lookup stops scanning the bank](6.0.8-a-source-file-lookup-stops-scanning-the-bank.md)
 - [6.0.7 — an idle server stops reading the whole bank](6.0.7-idle-polls-stop-scanning-the-bank.md)

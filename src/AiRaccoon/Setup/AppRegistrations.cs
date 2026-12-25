@@ -59,6 +59,7 @@ internal static partial class AppRegistrations
             services.AddSingleton(options);
             services.AddHttpClient();
             services.AddSingleton(TimeProvider.System);
+            services.AddSingleton<JobRetryDelays>();
             services.AddRequiredSingleton<IDecisionStore, SqliteDecisionStore>();
             services.AddRequiredSingleton<IDecisionService, DecisionService>();
             services.RegisterEncryptionServices(options);
@@ -200,8 +201,8 @@ internal static partial class AppRegistrations
                     sp.GetRequiredService<IPlainTextChunker>(), sp.GetRequiredService<IEmbeddingService>(),
                     sp.GetRequiredService<IMemoryStore>(), sp.GetRequiredService<TimeProvider>(),
                     sp.GetRequiredService<ILogger<ChunkBoundaryRepairJob>>()),
-                new Vec0ReclaimJob(sp.GetRequiredService<LaneAdmission>()),
-                new VacuumJob(admission: sp.GetRequiredService<LaneAdmission>()),
+                new Vec0ReclaimJob(),
+                new VacuumJob(),
                 new MetricsRetentionJob(sp.GetRequiredService<TimeProvider>()),
                 new LogRetentionJob(sp.GetRequiredService<ILogRetentionService>(),
                     sp.GetRequiredService<ILogger<LogRetentionJob>>()),
@@ -250,8 +251,6 @@ internal static partial class AppRegistrations
             // Room for every job at once: a refused request would drop a due job until the next check.
             services.AddSingleton<IEventPump<MaintenanceJobRequest>>(
                 new EventPump<MaintenanceJobRequest>(new PumpTopic(64, 64, true)));
-            services.AddSingleton<IEventPump<ModelMigrationRequest>>(
-                new EventPump<ModelMigrationRequest>(new PumpTopic(1, 1, true)));
             services.AddSingleton<MaintenanceCheckTurn>();
             services.AddSingleton<MaintenanceJobTurn>();
             services.AddSingleton<ModelMigrationTurn>();
@@ -266,16 +265,16 @@ internal static partial class AppRegistrations
             services.AddSingleton<LaneAdmission>();
             services.AddSingleton(static sp => new ExecutorLanes(
                 [
-                    sp.GetRequiredService<EmbedDrainTurn>().CreateTopic(),
-                    sp.GetRequiredService<ModelMigrationTurn>().CreateTopic()
+                    sp.GetRequiredService<ModelMigrationTurn>().CreateTopic(),
+                    sp.GetRequiredService<EmbedDrainTurn>().CreateTopic()
                 ],
                 [
+                    sp.GetRequiredService<LogFlusher>().CreateTopic(),
+                    sp.GetRequiredService<MetricsFlusher>().CreateTopic(),
                     sp.GetRequiredService<MaintenanceCheckTurn>().CreateTopic(),
                     sp.GetRequiredService<MaintenanceJobTurn>().CreateTopic(),
                     sp.GetRequiredService<SweepTask>().CreateTopic(),
-                    sp.GetRequiredService<ExtractionTask>().CreateTopic(),
-                    sp.GetRequiredService<LogFlusher>().CreateTopic(),
-                    sp.GetRequiredService<MetricsFlusher>().CreateTopic()
+                    sp.GetRequiredService<ExtractionTask>().CreateTopic()
                 ],
                 sp.GetRequiredService<LaneAdmission>()));
             services.AddSingleton(static sp => sp.GetRequiredService<MaintenanceCheckTurn>().CreateTrigger());
@@ -344,6 +343,8 @@ internal static partial class AppRegistrations
             services.AddSingleton<IEventPump<EmbedDrainRequest>>(static _ =>
                 new EventPump<EmbedDrainRequest>(
                     new PumpTopic(EmbedDrainTurn.PumpCeiling, EmbedDrainTurn.PumpCapacity, true)));
+            services.AddSingleton<IEventPump<ModelMigrationRequest>>(
+                new EventPump<ModelMigrationRequest>(new PumpTopic(1, 1, true)));
             services.AddSingleton<O200kTokenizer>();
             services.AddSingleton<TokenCount>(static sp => sp.GetRequiredService<O200kTokenizer>().CountTokens);
             services.AddRequiredSingleton<IMarkdownChunker, MarkdownChunker>();

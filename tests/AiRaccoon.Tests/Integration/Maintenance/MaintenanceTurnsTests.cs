@@ -1,5 +1,12 @@
 using AiRaccoon.Core.EventPump;
 using AiRaccoon.Core.Memory;
+using NSubstitute;
+using Microsoft.Extensions.DependencyInjection;
+using AiRaccoon.Core.Projects;
+using AiRaccoon.Setup;
+using AiRaccoon.Infrastructure.Options;
+using AiRaccoon.Infrastructure.Ingestion;
+using AiRaccoon.Core.Ingestion;
 using AiRaccoon.Core.Metrics;
 using AiRaccoon.Core.Observability;
 using AiRaccoon.Infrastructure.Embedding;
@@ -35,9 +42,11 @@ public sealed class MaintenanceTurnsTests : IDisposable
     private readonly IEventPump<ModelMigrationRequest> _migrations = Pump<ModelMigrationRequest>(1);
     private readonly IEventPump<EmbedDrainRequest> _embeds = TestData.NewEmbedDrainPump();
     private readonly SignallingRecorder _recorder = new();
+    private readonly JobRetryDelays _delays;
 
     public MaintenanceTurnsTests()
     {
+        _delays = new JobRetryDelays(_time);
         var options = TestData.CreateInfrastructureOptions(_dataRoot);
         _factory = new SqliteConnectionFactory(options, NullKeyProvider.Resolver(options));
     }
@@ -74,22 +83,118 @@ public sealed class MaintenanceTurnsTests : IDisposable
     }
 
     [RetryFact]
-    public async Task AFailingJob_IsDroppedAfter3Turns_AndTheJobsAfterItStillRun()
+    public async Task AFailingJob_GetsOneAttempt_AndTheJobsAfterItStillRun()
     {
         var failing = new FakeJob("failing") { OnRun = _ => throw new InvalidOperationException("boom") };
         var healthy = new FakeJob("healthy");
         await CheckAsync(failing, healthy);
 
-        var turns = await DrainJobsAsync(failing, healthy);
+        await DrainJobsAsync(failing, healthy);
 
-        turns.ShouldBe(4);
-        failing.Attempts.ShouldBe(3);
+        failing.Attempts.ShouldBe(1);
         healthy.Runs.ShouldBe(1);
-        _jobRequests.QueuedCount.ShouldBe(0);
-        var records = _logger.Collector.GetSnapshot();
-        records.ShouldContain(r => r.Id.Id == 542);
-        records.Count(r => r.Id.Id == 541 && r.Level >= Microsoft.Extensions.Logging.LogLevel.Warning)
-            .ShouldBe(0, "the runner already warns once per failure, with the job's name");
+        _logger.Collector.GetSnapshot().ShouldNotContain(r => r.Id.Id == 542);
+    }
+
+    [RetryFact]
+    public async Task AJobThatAlwaysFails_RunsAtTheDoubledTimes()
+    {
+        var failing = new FakeJob("failing") { OnRun = _ => throw new InvalidOperationException("boom") };
+        var ranAt = new List<int>();
+
+        for (var second = 0; second < 7500; second += 15)
+        {
+            var before = failing.Attempts;
+            await CheckAsync(failing);
+            await DrainJobsAsync(failing);
+            if (failing.Attempts > before)
+            {
+                ranAt.Add(second);
+            }
+
+            _time.Advance(TimeSpan.FromSeconds(15));
+        }
+
+        // The delays reach 1 h at 3825 s and stay there.
+        ranAt.ShouldBe([0, 15, 45, 105, 225, 465, 945, 1905, 3825, 7425]);
+    }
+
+    [RetryFact]
+    public async Task AFailingMigration_WaitsAtMost5Minutes()
+    {
+        var migration = new FakeJob(ModelMigrationJob.JobName)
+        {
+            HasWork = true, OnRun = _ => throw new InvalidOperationException("boom")
+        };
+        var ranAt = new List<int>();
+
+        for (var second = 0; second < 1500; second += 15)
+        {
+            var before = migration.Attempts;
+            _migrations.TryEnqueue(new ModelMigrationRequest());
+            await MigrationTopic(migration).RunOneAsync(TestContext.Current.CancellationToken);
+            if (migration.Attempts > before)
+            {
+                ranAt.Add(second);
+            }
+
+            _time.Advance(TimeSpan.FromSeconds(15));
+        }
+
+        ranAt.ShouldBe([0, 15, 45, 105, 225, 465, 765, 1065, 1365]);
+    }
+
+    [RetryFact]
+    public async Task ANewUserRequest_ClearsTheDelay()
+    {
+        var failing = new FakeJob("failing") { OnRun = _ => throw new InvalidOperationException("boom") };
+        await CheckAsync(failing);
+        await DrainJobsAsync(failing);
+        var repairs = new SqliteRepairStore(_factory, Substitute.For<IFileTypeMatcher>(),
+            Substitute.For<IEmbeddingService>(), new FakeMemoryStore(), _time, _delays);
+
+        await repairs.RequestRepairAsync(RepairKind.Reingest, TestContext.Current.CancellationToken);
+        await CheckAsync(failing);
+        await DrainJobsAsync(failing);
+
+        failing.Attempts.ShouldBe(2);
+    }
+
+    [RetryFact]
+    public async Task ARequestDuringAFailingRun_IsNotHeldBackByThatFailure()
+    {
+        var failing = new FakeJob("failing")
+        {
+            OnRun = _ =>
+            {
+                _delays.Clear();
+                throw new InvalidOperationException("boom");
+            }
+        };
+        await CheckAsync(failing);
+        await DrainJobsAsync(failing);
+
+        await CheckAsync(failing);
+        await DrainJobsAsync(failing);
+
+        failing.Attempts.ShouldBe(2);
+    }
+
+    [RetryFact]
+    public async Task ANewModelMigration_ClearsTheDelay()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.RegisterMemoryServices(new InfrastructureOptions { DataRoot = _dataRoot, Scope = InstallScope.User });
+        using var provider = services.BuildServiceProvider();
+        var delays = provider.GetRequiredService<JobRetryDelays>();
+        delays.Failed(ModelMigrationJob.JobName, delays.Generation);
+
+        await provider.GetRequiredService<IModelMigrationStore>()
+            .StartModelMigrationAsync("local", null, null, ct);
+
+        delays.IsWaiting(ModelMigrationJob.JobName).ShouldBeFalse();
     }
 
     [RetryFact]
@@ -283,11 +388,11 @@ public sealed class MaintenanceTurnsTests : IDisposable
     }
 
     [RetryFact]
-    public async Task AJobThatRewritesEntries_WaitsForTheLane1Turn_AndHoldsNewOnesUntilItEnds()
+    public async Task AJobThatNeedsEmbeddingLaneClosed_WaitsForTheLane1Turn_AndHoldsNewOnesUntilItEnds()
     {
         var ct = TestContext.Current.CancellationToken;
         var finish = Signal();
-        var repair = new FakeJob("rewrite") { HasWork = true, RewritesEntries = true, Block = finish.Task };
+        var repair = new FakeJob("rewrite") { HasWork = true, NeedsEmbeddingLaneClosed = true, Block = finish.Task };
         await _admission.EnterTurnAsync(ct);
         _jobRequests.TryEnqueue(new MaintenanceJobRequest("rewrite"));
 
@@ -304,43 +409,65 @@ public sealed class MaintenanceTurnsTests : IDisposable
         await next.WaitAsync(Deadline, ct);
     }
 
-    [RetryTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task VacuumOnLane2_AndModelMigrationOnLane1_BothComplete_InEitherArrivalOrder(bool migrationFirst)
+    [RetryFact]
+    public async Task VacuumQueuedBehindAnotherTurn_RunsBeforeTheMigration_AndBothComplete()
     {
         var ct = TestContext.Current.CancellationToken;
-        var admission = new LaneAdmission();
-        var check = Signal();
-        var migration = new FakeJob(ModelMigrationJob.JobName) { HasWork = true, BlockCheck = check.Task };
-        var vacuum = new VacuumJob(admission: admission);
+        var migration = new FakeJob(ModelMigrationJob.JobName) { HasWork = true };
         var vacuumed = _recorder.Recorded("job.vacuum.duration_ms");
         var migrated = _recorder.Recorded($"job.{ModelMigrationJob.JobName}.duration_ms");
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var lane1 = new Lane([MigrationTopic(migration)], admission).RunAsync(stop.Token);
-        var lane2 = new Lane([JobTopic(vacuum)]).RunAsync(stop.Token);
+        var lane1 = new Lane([MigrationTopic(migration)], _admission).RunAsync(stop.Token);
+        var lane2 = new Lane([JobTopic(new VacuumJob())]).RunAsync(stop.Token);
 
-        if (migrationFirst)
-        {
-            _migrations.TryEnqueue(new ModelMigrationRequest());
-            await migration.CheckEntered.Task.WaitAsync(Deadline, ct);
-            _jobRequests.TryEnqueue(new MaintenanceJobRequest(VacuumJob.JobName));
-            await ClosedAsync(admission);
-            check.SetResult();
-        }
-        else
-        {
-            await admission.EnterTurnAsync(ct);
-            _jobRequests.TryEnqueue(new MaintenanceJobRequest(VacuumJob.JobName));
-            await ClosedAsync(admission);
-            _migrations.TryEnqueue(new ModelMigrationRequest());
-            check.SetResult();
-            admission.ExitTurn();
-        }
+        await _admission.EnterTurnAsync(ct);
+        _jobRequests.TryEnqueue(new MaintenanceJobRequest(VacuumJob.JobName));
+        await ClosedAsync(_admission);
+        _migrations.TryEnqueue(new ModelMigrationRequest());
+        _admission.ExitTurn();
 
         await Task.WhenAll(vacuumed, migrated).WaitAsync(Deadline, ct);
-
         migration.Runs.ShouldBe(1);
+        await StopAsync(stop, lane1, lane2);
+    }
+
+    [RetryFact]
+    public async Task AMigrationInProgress_DefersVacuum_AndFlushesContinue()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var barrier = Signal();
+        var migration = new FakeJob(ModelMigrationJob.JobName) { HasWork = true, Block = barrier.Task };
+        var probe = new FakeJob("probe");
+        var flushed = Signal();
+        var flushes = Pump<string>(1);
+        var flush = new LaneTopic<string>("flush", flushes, (_, _) =>
+        {
+            flushed.TrySetResult();
+            return Task.CompletedTask;
+        }, TimeSpan.FromMinutes(1), _time, null, NullLogger.Instance);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var lane1 = new Lane([MigrationTopic(migration)], _admission).RunAsync(stop.Token);
+        _migrations.TryEnqueue(new ModelMigrationRequest());
+        await migration.Entered.Task.WaitAsync(Deadline, ct);
+
+        _jobRequests.TryEnqueue(new MaintenanceJobRequest(VacuumJob.JobName));
+        flushes.TryEnqueue("flush");
+        _checks.TryEnqueue(new MaintenanceCheckRequest());
+        var lane2 = new Lane([JobTopic(new VacuumJob()), flush, CheckTurn(probe).CreateTopic()])
+            .RunAsync(stop.Token);
+
+        await Task.WhenAll(flushed.Task, probe.CheckEntered.Task).WaitAsync(Deadline, ct);
+        _admission.IsClosed.ShouldBeFalse();
+        await using (var connection = await _factory.OpenBankAsync(ct))
+        {
+            (await connection.ExecuteScalarAsync<long>(
+                "SELECT COUNT(*) FROM maintenance_jobs WHERE name = 'vacuum'")).ShouldBe(0);
+        }
+
+        _recorder.Recorded("job.vacuum.duration_ms").IsCompleted.ShouldBeFalse();
+        _logger.Collector.GetSnapshot().ShouldNotContain(r => r.Level >= Microsoft.Extensions.Logging.LogLevel.Warning);
+        _delays.IsWaiting(VacuumJob.JobName).ShouldBeFalse();
+        barrier.SetResult();
         await StopAsync(stop, lane1, lane2);
     }
 
@@ -415,7 +542,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
     }
 
     private MaintenanceJobRunner Runner() =>
-        new(_time, _recorder, NullLogger<MaintenanceJobRunner>.Instance);
+        new(_time, _recorder, NullLogger<MaintenanceJobRunner>.Instance, _delays);
 
     private MaintenanceCheckTurn CheckTurn(params IMaintenanceJob[] jobs) =>
         new(_factory, Runner(), jobs, _checks, _jobRequests, _migrations, _time, _recorder, _telemetry,
@@ -445,7 +572,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
 
     private ILaneTopic MigrationTopic(IMaintenanceJob job) =>
         new ModelMigrationTurn(_factory, Runner(), [job], _migrations, _time, _recorder, _telemetry,
-            new FakeLogger<ModelMigrationTurn>(_logger.Collector)).CreateTopic();
+            new FakeLogger<ModelMigrationTurn>(_logger.Collector), _admission).CreateTopic();
 
     private async Task<int> DrainJobsAsync(params IMaintenanceJob[] jobs)
     {
@@ -494,7 +621,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
 
         public TimeSpan? Interval => interval;
 
-        public bool RewritesEntries { get; init; }
+        public bool NeedsEmbeddingLaneClosed { get; init; }
 
         public async ValueTask<bool> HasWorkAsync(SqliteConnection connection, CancellationToken cancellationToken)
         {

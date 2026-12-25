@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Embedding;
@@ -459,6 +460,50 @@ public sealed class MaintenanceJobRunnerTests : IDisposable
 
     private static Task<long?> LedgerStampAsync(SqliteConnection connection, string name) =>
         connection.ExecuteScalarAsync<long?>("SELECT last_run_at FROM maintenance_jobs WHERE name = @name", new { name });
+
+    [RetryFact]
+    public async Task ABusyStamp_DoesNotRepeatTheJob()
+    {
+        await using var connection = await OpenAsync();
+        // The provider retries a locked statement itself until the command timeout; the lock outlasts that once.
+        connection.DefaultTimeout = 1;
+        var locked = new Stopwatch();
+        connection.CreateFunction("busy_once", () =>
+        {
+            locked.Start();
+            return locked.Elapsed < TimeSpan.FromSeconds(1.2)
+                ? throw new SqliteException("database is locked", 5)
+                : 0;
+        });
+        await connection.ExecuteAsync(
+            "CREATE TEMP TRIGGER busy_stamp BEFORE INSERT ON maintenance_jobs BEGIN SELECT busy_once(); END");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var job = new CancellingJob(stop);
+
+        var outcome = await Runner().RunJobAsync(connection, job, stop.Token);
+
+        outcome.Error.ShouldBeNull();
+        job.Runs.ShouldBe(1);
+        (await LedgerStampAsync(connection, job.Name)).ShouldNotBeNull();
+    }
+
+    private sealed class CancellingJob(CancellationTokenSource stop) : IMaintenanceJob
+    {
+        public int Runs { get; private set; }
+
+        public string Name => "cancelling";
+
+        public string DisplayName => Name;
+
+        public TimeSpan? Interval => null;
+
+        public ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
+        {
+            Runs++;
+            stop.Cancel();
+            return ValueTask.FromResult(false);
+        }
+    }
 
     private sealed class FailingRunJob(Exception failure) : IMaintenanceJob
     {

@@ -7,8 +7,8 @@ using Microsoft.Extensions.Logging;
 namespace AiRaccoon.Infrastructure.Execution;
 
 /// <summary>
-///     Binds one coalescing request queue to its turn. A failed turn puts the request back; the third failure
-///     drops it. A null recorder means the turn records its own lag.
+///     Binds one coalescing request queue to its turn. A failed turn puts the request back; the last allowed
+///     attempt (the third by default) drops it. With one attempt nothing is put back or dropped. A null recorder means the turn records its own lag.
 /// </summary>
 public sealed partial class LaneTopic<TRequest>(
     string name,
@@ -18,7 +18,8 @@ public sealed partial class LaneTopic<TRequest>(
     TimeProvider timeProvider,
     IMeasurementRecorder? recorder,
     ILogger logger,
-    LogLevel retryLogLevel = LogLevel.Warning) : ILaneTopic
+    LogLevel retryLogLevel = LogLevel.Warning,
+    int maxAttempts = LaneTopic<TRequest>.MaxAttempts) : ILaneTopic
     where TRequest : notnull
 {
     private readonly IEventPump<TRequest> _pump = Coalescing(pump);
@@ -27,6 +28,8 @@ public sealed partial class LaneTopic<TRequest>(
 
     // Only the lane that owns this topic reads or writes it.
     private readonly Dictionary<TRequest, int> _failures = [];
+
+    private int _lastLag;
 
     public Type RequestType => typeof(TRequest);
 
@@ -39,7 +42,7 @@ public sealed partial class LaneTopic<TRequest>(
             return false;
         }
 
-        if (_failures.GetValueOrDefault(request) >= MaxAttempts)
+        if (_failures.GetValueOrDefault(request) >= maxAttempts)
         {
             _failures.Remove(request);
             return true;
@@ -73,14 +76,28 @@ public sealed partial class LaneTopic<TRequest>(
             Log.TurnOverran(logger, name, elapsed.TotalSeconds, expectedDuration.TotalSeconds);
         }
 
-        recorder?.Record(new Measurement($"{MetricsConfigKeys.SchedulerMetricPrefix}{name}.lag", MeasurementKind.Gauge,
-            _pump.QueuedCount > 0 ? 1 : 0, "count", timeProvider.GetUtcNow(), MetricsConfigKeys.SelfMetricsProjectId));
+        var lag = _pump.QueuedCount > 0 ? 1 : 0;
+        if (recorder is null || lag == _lastLag)
+        {
+            return;
+        }
+
+        _lastLag = lag;
+        recorder.Record(new Measurement($"{MetricsConfigKeys.SchedulerMetricPrefix}{name}.lag", MeasurementKind.Gauge,
+            lag, "count", timeProvider.GetUtcNow(), MetricsConfigKeys.SelfMetricsProjectId));
     }
 
     private void Retry(TRequest request, Exception exception)
     {
+        // One attempt: nothing to put back, and an equal request that arrived meanwhile is a new one.
+        if (maxAttempts == 1)
+        {
+            Log.TurnFailed(logger, retryLogLevel, name, 1, exception);
+            return;
+        }
+
         var failures = _failures.GetValueOrDefault(request) + 1;
-        if (failures < MaxAttempts)
+        if (failures < maxAttempts)
         {
             Log.TurnFailed(logger, retryLogLevel, name, failures, exception);
             if (_pump.TryEnqueue(request) || _pump.IsQueued(request))
@@ -99,7 +116,7 @@ public sealed partial class LaneTopic<TRequest>(
         Log.RequestDropped(logger, name, failures, exception);
         if (_pump.IsQueued(request))
         {
-            _failures[request] = MaxAttempts;
+            _failures[request] = maxAttempts;
         }
         else
         {

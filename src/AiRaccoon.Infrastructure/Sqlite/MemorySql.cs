@@ -334,7 +334,8 @@ internal static class MemorySql
     // yet processed" and the vec_structure_au trigger guards on IS NOT NULL.
     public const string MarkEmbedded =
         "UPDATE entries SET embed_state = 'embedded', embedding = @embedding, " +
-        "heading_path = @headingPath, structure_embedding = @structureEmbedding WHERE id = @id";
+        "heading_path = @headingPath, structure_embedding = @structureEmbedding WHERE id = @id " +
+        "AND (SELECT value FROM settings WHERE key = 'embedding.engine') IS @engine";
 
     // Structure-only counterpart to MarkEmbedded, for the healing pass: the row is already
     // embed_state='embedded', so only the structure columns move. The embed_state guard closes a
@@ -365,7 +366,8 @@ internal static class MemorySql
 
     /// <summary>Counts one failed embed attempt on a memory row and returns the new count.</summary>
     public const string IncrementEmbedAttempts =
-        "UPDATE entries SET embed_attempts = embed_attempts + 1 WHERE id = @id RETURNING embed_attempts";
+        "UPDATE entries SET embed_attempts = embed_attempts + 1 WHERE id = @id " +
+        "AND (SELECT value FROM settings WHERE key = 'embedding.engine') IS @engine RETURNING embed_attempts";
 
     /// <summary>A new engine gets a fresh try at every row the previous one gave up on.</summary>
     public const string ResetEmbedAttempts =
