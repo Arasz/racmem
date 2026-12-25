@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using AiRaccoon.Core.EventPump;
-using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Maintenance;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,9 +24,9 @@ public sealed class LaneTests
 
     private readonly TickSignal _fences = new();
 
-    private LaneTopic<string> Topic(string name, IEventPump<string> pump,
+    private CountedTopic Topic(string name, IEventPump<string> pump,
         Func<string, CancellationToken, Task> run) =>
-        new(name, pump, (request, token) =>
+        new(new LaneTopic<string>(name, pump, (request, token) =>
         {
             if (request != Fence)
             {
@@ -36,7 +35,7 @@ public sealed class LaneTests
 
             _fences.Increment();
             return Task.CompletedTask;
-        }, TimeSpan.FromHours(1), TimeProvider.System, _turns, NullLogger.Instance);
+        }, TimeSpan.FromHours(1), TimeProvider.System, null, NullLogger.Instance), _turns);
 
     private async Task TurnsAsync(long count) =>
         (await _turns.Finished.WaitAsync(count, Patience, TestContext.Current.CancellationToken)).ShouldBeTrue();
@@ -334,10 +333,28 @@ public sealed class LaneTests
         }
     }
 
-    private sealed class TurnCounter : IMeasurementRecorder
+    private sealed class TurnCounter
     {
         public TickSignal Finished { get; } = new();
+    }
 
-        public void Record(Measurement measurement) => Finished.Increment();
+    /// <summary>Counts each turn once the topic has finished with its request.</summary>
+    private sealed class CountedTopic(ILaneTopic inner, TurnCounter turns) : ILaneTopic
+    {
+        public Type RequestType => inner.RequestType;
+
+        public Task WaitForRequestAsync(CancellationToken cancellationToken) =>
+            inner.WaitForRequestAsync(cancellationToken);
+
+        public async Task<bool> RunOneAsync(CancellationToken cancellationToken)
+        {
+            var ran = await inner.RunOneAsync(cancellationToken);
+            if (ran)
+            {
+                turns.Finished.Increment();
+            }
+
+            return ran;
+        }
     }
 }
