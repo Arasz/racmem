@@ -48,6 +48,17 @@ public sealed class LaneCompositionTests : IDisposable
     }
 
     [Fact]
+    public void TheCliGraph_ResolvesTheStoreAndItsMigrationQueue()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.RegisterCoreMemoryServices(new InfrastructureOptions { DataRoot = _dataRoot, Scope = InstallScope.User });
+        using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<IEventPump<ModelMigrationRequest>>().ShouldNotBeNull();
+    }
+
+    [Fact]
     public async Task LaneTwo_FlushAndLongJobQueued_FlushRunsFirst()
     {
         var ct = TestContext.Current.CancellationToken;

@@ -37,7 +37,8 @@ public sealed partial class SqliteMemoryStore(
     IMeasurementRecorder measurements,
     ISharedProjectScope scope,
     IEntryKindClassifier entryTypeClassifier,
-    JobRetryDelays? retryDelays = null)
+    JobRetryDelays? retryDelays = null,
+    IEventPump<ModelMigrationRequest>? migrationPump = null)
     : IMemoryStore, IDigestClaimStore
 {
     private readonly INoiseEntryStore _noiseEntryStore = NoOpNoiseEntryStore.Instance;
@@ -58,9 +59,10 @@ public sealed partial class SqliteMemoryStore(
         INoiseEntryStore noiseEntryStore,
         ISharedProjectScope scope,
         IEntryKindClassifier entryTypeClassifier,
-        JobRetryDelays? retryDelays = null)
+        JobRetryDelays? retryDelays = null,
+        IEventPump<ModelMigrationRequest>? migrationPump = null)
         : this(factory, sourceStore, fileIngestor, embedder, timeProvider, logger, noiseFilteringService, settings,
-            embedDrainPump, measurements, scope, entryTypeClassifier, retryDelays)
+            embedDrainPump, measurements, scope, entryTypeClassifier, retryDelays, migrationPump)
     {
         _noiseShadowObserver = noiseShadowObserver;
         _noiseEntryStore = noiseEntryStore;

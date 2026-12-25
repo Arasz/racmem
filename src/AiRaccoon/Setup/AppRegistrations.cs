@@ -251,8 +251,6 @@ internal static partial class AppRegistrations
             // Room for every job at once: a refused request would drop a due job until the next check.
             services.AddSingleton<IEventPump<MaintenanceJobRequest>>(
                 new EventPump<MaintenanceJobRequest>(new PumpTopic(64, 64, true)));
-            services.AddSingleton<IEventPump<ModelMigrationRequest>>(
-                new EventPump<ModelMigrationRequest>(new PumpTopic(1, 1, true)));
             services.AddSingleton<MaintenanceCheckTurn>();
             services.AddSingleton<MaintenanceJobTurn>();
             services.AddSingleton<ModelMigrationTurn>();
@@ -345,6 +343,8 @@ internal static partial class AppRegistrations
             services.AddSingleton<IEventPump<EmbedDrainRequest>>(static _ =>
                 new EventPump<EmbedDrainRequest>(
                     new PumpTopic(EmbedDrainTurn.PumpCeiling, EmbedDrainTurn.PumpCapacity, true)));
+            services.AddSingleton<IEventPump<ModelMigrationRequest>>(
+                new EventPump<ModelMigrationRequest>(new PumpTopic(1, 1, true)));
             services.AddSingleton<O200kTokenizer>();
             services.AddSingleton<TokenCount>(static sp => sp.GetRequiredService<O200kTokenizer>().CountTokens);
             services.AddRequiredSingleton<IMarkdownChunker, MarkdownChunker>();

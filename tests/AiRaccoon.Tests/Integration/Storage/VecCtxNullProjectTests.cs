@@ -256,7 +256,7 @@ public sealed class VecCtxNullProjectTests
         var vector = EmbeddingBlob.ToBytes(new float[Dimension]);
         await connection.ExecuteAsync(new CommandDefinition(
             MemorySql.MarkEmbedded,
-            new { id, embedding = vector, headingPath = "h", structureEmbedding = vector },
+            new { id, embedding = vector, headingPath = "h", structureEmbedding = vector, engine = (string?)null },
             cancellationToken: TestContext.Current.CancellationToken));
     }
 

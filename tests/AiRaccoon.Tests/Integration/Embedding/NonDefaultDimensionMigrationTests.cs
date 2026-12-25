@@ -63,6 +63,25 @@ public sealed class NonDefaultDimensionMigrationTests
         (await CountAsync(connection, "SELECT count(*) FROM vec_entries")).ShouldBe(1);
     }
 
+    [RetryFact]
+    public async Task AQueuedDrain_DoesNotChargeAttemptsDuringAMigration()
+    {
+        await using var connection = await OpenAsync();
+        await MemorySchema.EnsureAsync(connection, Ct);
+        await ConfigureEngineAsync(connection);
+        await SeedPendingEntriesAsync(connection, 3);
+        await OpenMigrationAsync(connection);
+        var embedder = TestData.CreateEntryEmbedder(new FixedDimensionEmbeddingService(Dimension),
+            new SqliteModelMigrationLease(TimeProvider.System), new FakeTimeProvider(), new VecDimensionReconciler());
+
+        var queued = await embedder.EmbedPendingBatchAsync(connection, 32, Ct);
+        await embedder.DrainMigrationAsync(connection, Ct);
+
+        queued.Selected.ShouldBe(0);
+        (await CountAsync(connection, "SELECT max(embed_attempts) FROM entries")).ShouldBe(0);
+        (await CountAsync(connection, "SELECT count(*) FROM vec_entries")).ShouldBe(3);
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     /// <summary>An engine that embeds at a fixed dimension, standing in for a real non-384 model.</summary>
