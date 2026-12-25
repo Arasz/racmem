@@ -102,3 +102,15 @@ decision it implements.
   contention, not a property of the file.
 - Not addressed here: the 2-hour VACUUM and the `wal_checkpoint(TRUNCATE)` that create the exclusive windows in the
   first place. Those need their own decision.
+
+**Amendment 2026-12-25: a busy digest is queued again.** Decision 2 gave a digest three attempts in its slot and then
+left the file for the next scan. With a process limit of 4, such digests can hold every slot. A busy digest now makes
+one attempt, releases its slot and is queued again after 1 s, then 2, 4 and so on, up to 60 s for each file. It still
+counts as no failure of the file or of the watch. A newer event for the same file is kept. A rename is handled as two
+files, the old path and the new path, and the disk decides what each one means. A rename that changes only letter case
+stays one event, because the old name still seems to exist on some disks.
+
+Consequence: no change is lost to a busy bank, and no scan is needed. For a short time after a rename, both paths or
+neither path can be in the index.
+
+This is planned in slice S4 and not built. It replaces decision 2 for a busy digest.
