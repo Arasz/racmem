@@ -50,9 +50,9 @@
     { "ruling": "Flushes go through the executor; watchdogs stay separate; increase the log buffer", "from": "owner, 2026-12-13, round 2" },
     { "ruling": "D1: digests stay in the watch scheduler, process limit starts at 4 (planned, S4). Replaces round 2, rulings 5 and 7, for digests", "from": "owner, 2026-12-25" },
     { "ruling": "D2: check VACUUM every 1 h, run only with enough free pages (planned, S5). Replaces round 2, ruling 1: vacuum every 4 hours", "from": "owner, 2026-12-25" },
-    { "ruling": "D3: VACUUM and repairs are deferred during a migration (planned, S2). Replaces: an active turn finishes first", "from": "owner, 2026-12-25" },
+    { "ruling": "D3: VACUUM and repairs are deferred during a migration (built). Replaces: an active turn finishes first", "from": "owner, 2026-12-25" },
     { "ruling": "D5: no ONNX thread limit until the benchmark", "from": "owner, 2026-12-25" },
-    { "ruling": "D6: no three fast tries for jobs and migration (planned, S2). Replaces round 2, ruling 8, for these topics", "from": "owner, 2026-12-25" },
+    { "ruling": "D6: no three fast tries for jobs and migration (built). Replaces round 2, ruling 8, for these topics", "from": "owner, 2026-12-25" },
     { "ruling": "O1: the four earlier commitments ship in this task (planned, S8)", "from": "owner, 2026-12-25" },
     { "ruling": "O5: the branch merges to main only after the benchmark shows no client slowdown", "from": "owner, 2026-12-25" }
   ],

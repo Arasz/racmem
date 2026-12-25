@@ -105,7 +105,7 @@ no lag figure: the row would sit in the buffer, so an idle server would write on
 
 **Amendment 2026-12-14: repairs use the same handoff.** A model migration on lane 1 rechunks entry rows. A
 repair job that rewrites those rows can restore old content if both run at once. Each such job
-(`RewritesEntries`) therefore closes lane 1 for its whole run. Background embedding stops until the job ends.
+(`NeedsEmbeddingLaneClosed`, first named `RewritesEntries`) therefore closes lane 1 for its whole run. Background embedding stops until the job ends.
 
 **Amendment 2026-12-25: digests stay in the watch scheduler, upkeep yields to a migration, and VACUUM needs free pages.**
 
@@ -182,7 +182,8 @@ The cause of the reported 1000 % CPU use is still not proven. This amendment doe
 | Part | State on 2026-12-25 |
 |---|---|
 | Two lanes, coalesced requests, VACUUM handoff, flushes on lane 2 | built |
-| Decision items 3 (deferral), 4, 5, 8, and lag on change | planned, slice S2 |
+| Decision items 3 (deferral), 4, 5, and lag on change | built (slice S2) |
+| Item 8, order | built (slice S2), without priority embed (slice S8) |
 | Items 1, 2 | planned, slice S4 |
 | Items 6, 7, one project in each turn | planned, slice S5 |
 | Status, failure reports, item 11 | planned, slice S6 |
