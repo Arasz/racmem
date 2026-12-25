@@ -23,6 +23,29 @@ public sealed class WatchDigestExecutorTests
     /// <summary>E6: the digest never embeds itself — it leaves the row pending and signals the
     /// embed topic's single consumer (EmbedDrainTurn) exactly once.</summary>
     [Fact]
+    public async Task CaseOnlyRename_LeavesOnlyTheNewSpelling()
+    {
+        Assert.SkipUnless(!OperatingSystem.IsLinux(), "one file has two spellings only where the OS ignores case");
+        var ct = TestContext.Current.CancellationToken;
+        using var dir = TempDir.New("executor-case-rename");
+        var oldFile = IngestPath.Normalize(dir.File("foo.md"));
+        var newFile = IngestPath.Normalize(dir.File("Foo.md"));
+        var stack = new WatchTestStack();
+        stack.Pipeline.RegisterWatch("acme", dir.Path);
+        await File.WriteAllTextAsync(oldFile, "text", ct);
+        stack.Pipeline.Enqueue(new WatchEvent("acme", oldFile, WatchEventKind.Created));
+        await stack.Pipeline.TickOnceAsync(ct);
+        File.Move(oldFile, newFile);
+        stack.Memory.DeletedPaths.Clear();
+
+        stack.Pipeline.Enqueue(new WatchEvent("acme", newFile, WatchEventKind.Renamed, oldFile));
+        await stack.Pipeline.TickOnceAsync(ct);
+
+        stack.Memory.DeletedPaths.ShouldContain(d => string.Equals(d.Path, oldFile, StringComparison.Ordinal));
+        stack.Memory.Ingested[^1].Path.ShouldBe(newFile);
+    }
+
+    [Fact]
     public async Task Digest_LeavesRowsPending_AndSignalsTheDrain()
     {
         using var dir = TempDir.New("digest-new");
@@ -345,6 +368,7 @@ public sealed class WatchDigestExecutorTests
             TestContext.Current.CancellationToken);
 
         File.Move(oldFile, newFile);
+        stack.Memory.DeletedPaths.Clear();
         await Executor(stack).DigestAsync(Project, dir.Path, newFile, WatchEventKind.Renamed, oldFile,
             TestContext.Current.CancellationToken);
 

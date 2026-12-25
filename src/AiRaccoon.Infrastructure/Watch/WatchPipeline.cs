@@ -70,7 +70,9 @@ public sealed partial class WatchPipeline(
     ILogger<WatchPipeline> logger) : IWatchPipeline
 {
     private readonly Channel<WatchEvent> _events = Channel.CreateUnbounded<WatchEvent>();
-    private readonly BusyRetry busyRetry = new(DigestAttempts, TimeSpan.Zero, timeProvider);
+    private const int MaxBusyWaitSeconds = 60;
+    private readonly Dictionary<WatchKey, int> _busyAttempts = [];
+    private readonly Dictionary<(string ProjectId, string Path), WatchKey> _caseRenames = [];
     private readonly WatchFileFailures _fileFailures = new();
     private readonly Lock _gate = new();
     private readonly Dictionary<WatchKey, Pending> _pending = [];
@@ -80,8 +82,6 @@ public sealed partial class WatchPipeline(
     private readonly Dictionary<string, List<string>> _watchPathsByProject = [with(StringComparer.Ordinal)];
 
     /// <summary>Three attempts per busy digest; the cost is the bank's own busy timeout, spent twice more.</summary>
-    private const int DigestAttempts = 3;
-
     private sealed record Pending(WatchEvent Event, long Order, DateTimeOffset NotBefore);
 
     /// <summary>The most paths one tick hands to the scheduler, so a flood cannot hold back a quiet edit.</summary>
@@ -170,6 +170,13 @@ public sealed partial class WatchPipeline(
                          .ToArray())
             {
                 _pending.Remove(key);
+            }
+
+            foreach (var key in _busyAttempts.Keys
+                         .Where(k => k.ProjectId == projectId && IngestPath.IsWithinScope(k.Path, normalized))
+                         .ToArray())
+            {
+                _busyAttempts.Remove(key);
             }
         }
 
@@ -363,6 +370,11 @@ public sealed partial class WatchPipeline(
                 Fold(evt);
             }
 
+            if (_pending.Count == 0)
+            {
+                _caseRenames.Clear();
+            }
+
             var due = new Dictionary<WatchKey, List<(WatchKey Key, Pending Entry)>>();
             var dueCount = 0;
             foreach (var (key, entry) in _pending)
@@ -438,14 +450,60 @@ public sealed partial class WatchPipeline(
         return byProject > 0 || byProject == 0 && string.CompareOrdinal(watch.Path, _lastServed.Path) > 0;
     }
 
-    /// <summary>A newer event for a pending path takes its place in the queue and keeps its not-before time.</summary>
+    /// <summary>A rename is two marks, old path and new path; the digest of each decides from the disk.</summary>
     private void Fold(WatchEvent evt)
     {
-        var key = new WatchKey(evt.ProjectId, evt.Path);
-        _pending[key] = _pending.TryGetValue(key, out var waiting)
-            ? waiting with { Event = evt }
-            : new Pending(evt, ++_order, default);
+        if (evt is { Kind: WatchEventKind.Renamed, OldPath: { } oldPath } && !IsCaseRename(evt))
+        {
+            Put(new WatchEvent(evt.ProjectId, oldPath, WatchEventKind.Changed), requeuedUntil: null);
+            Put(new WatchEvent(evt.ProjectId, evt.Path, WatchEventKind.Changed), requeuedUntil: null);
+            return;
+        }
+
+        Put(evt, requeuedUntil: null);
     }
+
+    /// <summary>
+    ///     Puts an event in the pending set, under <c>_gate</c>. A newer event takes the waiting one's
+    ///     place and keeps its not-before time; a requeued event is the older one of the two.
+    /// </summary>
+    private void Put(WatchEvent evt, DateTimeOffset? requeuedUntil)
+    {
+        var caseless = (evt.ProjectId, evt.Path.ToUpperInvariant());
+        var key = _caseRenames.TryGetValue(caseless, out var renamed) && _pending.ContainsKey(renamed)
+            ? renamed
+            : new WatchKey(evt.ProjectId, evt.Path);
+        if (!_pending.Remove(key, out var waiting) && IsCaseRename(evt))
+        {
+            // Where paths compare by case, the old spelling waits under its own key.
+            _pending.Remove(new WatchKey(evt.ProjectId, evt.OldPath!), out waiting);
+        }
+
+        var merged = waiting is null ? evt
+            : requeuedUntil is null ? Merge(waiting.Event, evt)
+            : Merge(evt, waiting.Event);
+        _pending[key] = new Pending(merged, waiting?.Order ?? ++_order,
+            requeuedUntil ?? waiting?.NotBefore ?? default);
+        if (IsCaseRename(merged))
+        {
+            _caseRenames[caseless] = key;
+        }
+    }
+
+    /// <summary>A case-only rename keeps its event and its first old spelling; otherwise the later event wins.</summary>
+    private static WatchEvent Merge(WatchEvent earlier, WatchEvent later) =>
+        !IsCaseRename(earlier) ? later
+        : IsCaseRename(later) ? later with { OldPath = earlier.OldPath }
+        : earlier;
+
+    /// <summary>
+    ///     A rename that changes only letter case. Where the file system ignores case, the old spelling still
+    ///     opens the file, so two marks would leave its rows.
+    /// </summary>
+    private static bool IsCaseRename(WatchEvent evt) =>
+        !OperatingSystem.IsLinux() && evt is { Kind: WatchEventKind.Renamed, OldPath: { } oldPath } &&
+        !string.Equals(oldPath, evt.Path, StringComparison.Ordinal) &&
+        string.Equals(oldPath, evt.Path, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Puts taken paths back when nothing ran them.</summary>
     private void Restore(List<(WatchJob Job, WatchKey Key, Pending Entry)> taken)
@@ -459,13 +517,32 @@ public sealed partial class WatchPipeline(
         }
     }
 
-    /// <summary>Puts an event back in the pending set; it is offered again after one tick interval.</summary>
-    private void Requeue(WatchEvent evt)
+    /// <summary>Puts an event back in the pending set; it is offered again after <paramref name="wait" />.</summary>
+    private void Requeue(WatchEvent evt, TimeSpan wait)
     {
         lock (_gate)
         {
-            _pending[new WatchKey(evt.ProjectId, evt.Path)] =
-                new Pending(evt, ++_order, timeProvider.GetUtcNow() + TickInterval);
+            Put(evt, timeProvider.GetUtcNow() + wait);
+        }
+    }
+
+    /// <summary>The wait after one more busy attempt on a path: 1, 2, 4 ... 60 s.</summary>
+    private TimeSpan NextBusyWait(WatchEvent evt)
+    {
+        var key = new WatchKey(evt.ProjectId, evt.Path);
+        lock (_gate)
+        {
+            var attempts = _busyAttempts.GetValueOrDefault(key);
+            _busyAttempts[key] = attempts + 1;
+            return TimeSpan.FromSeconds(Math.Min(1 << Math.Min(attempts, 6), MaxBusyWaitSeconds));
+        }
+    }
+
+    private void ForgetBusy(WatchEvent evt)
+    {
+        lock (_gate)
+        {
+            _busyAttempts.Remove(new WatchKey(evt.ProjectId, evt.Path));
         }
     }
 
@@ -475,8 +552,9 @@ public sealed partial class WatchPipeline(
         var attempt = DigestAttempt.Begin(evt.Path, timeProvider);
         try
         {
-            var outcome = await busyRetry.RunAsync(() => executor.DigestAsync(evt.ProjectId, job.WatchPath, evt.Path,
-                evt.Kind, evt.OldPath, cancellationToken), cancellationToken);
+            var outcome = await executor.DigestAsync(evt.ProjectId, job.WatchPath, evt.Path, evt.Kind, evt.OldPath,
+                cancellationToken);
+            ForgetBusy(evt);
             if (evt.OldPath is null && outcome.WasDirectory)
             {
                 MarkSynced(evt.ProjectId, job.WatchPath);
@@ -498,11 +576,11 @@ public sealed partial class WatchPipeline(
                     // destination, and settle the source's status here rather than on a success that may
                     // never arrive.
                     _fileFailures.Forget(new WatchKey(evt.ProjectId, evt.OldPath));
-                    Requeue(new WatchEvent(evt.ProjectId, evt.Path, evt.Kind));
+                    Requeue(new WatchEvent(evt.ProjectId, evt.Path, evt.Kind), TickInterval);
                     return;
                 }
 
-                Requeue(evt);
+                Requeue(evt, TickInterval);
                 return;
             }
 
@@ -526,14 +604,14 @@ public sealed partial class WatchPipeline(
         catch (Exception ex) when (ex.IsBankBusy())
         {
             // A lock is transient, not a fault: neither the file nor the watch's five-failure stop is
-            // touched, and the old fingerprint leaves the file due for the next changed-files scan.
-            // Each lost attempt already waited the bank's 5 s busy timeout before it threw, so the
-            // retry is immediate: an exhausted digest costs about 10 s of a scheduler slot, not a
-            // further sleep on top (ADR-0168 decision 2).
-            Log.DigestFailed(logger, evt.Path, ex);
+            // touched. The digest gives its slot back and the path waits (ADR-0174 amendment).
+            var wait = NextBusyWait(evt);
+            Log.BankBusy(logger, evt.Path, wait.TotalSeconds);
+            Requeue(evt, wait);
         }
         catch (Exception ex)
         {
+            ForgetBusy(evt);
             Log.DigestFailed(logger, evt.Path, ex);
             if (ex is not (DbException or TimeoutException) && await TrySetAsideAsync(job, attempt, cancellationToken))
             {
@@ -715,6 +793,10 @@ public sealed partial class WatchPipeline(
         [LoggerMessage(EventId = 305, Level = LogLevel.Warning,
             Message = "Watch set {Path} aside: its digest keeps failing; it is retried when it changes or the server restarts")]
         public static partial void FileSetAside(ILogger logger, string path);
+
+        [LoggerMessage(EventId = 307, Level = LogLevel.Information,
+            Message = "Watch digest of {Path} found the bank busy; it is tried again in {Seconds} s")]
+        public static partial void BankBusy(ILogger logger, string path, double seconds);
 
         [LoggerMessage(EventId = 306, Level = LogLevel.Warning, Message = "Watch could not set {Path} aside")]
         public static partial void SetAsideFailed(ILogger logger, string path, Exception exception);
