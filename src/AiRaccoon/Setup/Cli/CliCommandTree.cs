@@ -123,7 +123,7 @@ internal static class CliCommandTree
             Description = "MCP transport; proxy relays to one HTTP backend, which is the default",
             HelpName = TransportHelpName
         });
-        root.Add(new Option<string>("--data-root") { Description = "Bank data root; must precede the verb", HelpName = "path" });
+        root.Add(new Option<string>("--data-root") { Description = $"Bank data root; {DataRootSetting.EnvironmentVariable} when absent; must precede the verb", HelpName = "path" });
         root.Add(new Option<InstallScope>("--install-scope") { Description = "Install scope; must precede the verb", HelpName = "user|project" });
         root.Add(new Option<bool>("--quiet") { Description = "Quiet mode: Warning and above go to a file beside the bank, nothing reaches stdout/stderr" });
         root.Add(new Option<string>(LogLevelSetting.OptionName)

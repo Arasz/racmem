@@ -6,8 +6,8 @@ using AiRaccoon.Setup;
 namespace AiRaccoon.Hosting.Common;
 
 /// <summary>
-///     Launch identity: transport + port + bank options (CLI only — env handling was removed by
-///     the single-channel ruling; runtime configuration lives in the settings table via the
+///     Launch identity: transport + port + bank options (CLI, with an env
+///     fallback for the data root and log level; runtime configuration lives in the settings table via the
 ///     config commands).
 /// </summary>
 public sealed record ServerConfig(int Port, McpTransport Transport, InfrastructureOptions Options, TimeSpan IdleTimeout = default) : IIdleTimeoutProvider
