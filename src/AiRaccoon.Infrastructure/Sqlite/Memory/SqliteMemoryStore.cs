@@ -11,6 +11,7 @@ using AiRaccoon.Core.Projects;
 using AiRaccoon.Core.Rating;
 using AiRaccoon.Infrastructure.Embedding;
 using AiRaccoon.Infrastructure.Ingestion;
+using AiRaccoon.Infrastructure.Maintenance;
 using CommunityToolkit.Diagnostics;
 using Dapper;
 using Microsoft.Data.Sqlite;
@@ -35,7 +36,8 @@ public sealed partial class SqliteMemoryStore(
     IEventPump<EmbedDrainRequest> embedDrainPump,
     IMeasurementRecorder measurements,
     ISharedProjectScope scope,
-    IEntryKindClassifier entryTypeClassifier)
+    IEntryKindClassifier entryTypeClassifier,
+    JobRetryDelays? retryDelays = null)
     : IMemoryStore, IDigestClaimStore
 {
     private readonly INoiseEntryStore _noiseEntryStore = NoOpNoiseEntryStore.Instance;
@@ -55,9 +57,10 @@ public sealed partial class SqliteMemoryStore(
         INoiseShadowObserver noiseShadowObserver,
         INoiseEntryStore noiseEntryStore,
         ISharedProjectScope scope,
-        IEntryKindClassifier entryTypeClassifier)
+        IEntryKindClassifier entryTypeClassifier,
+        JobRetryDelays? retryDelays = null)
         : this(factory, sourceStore, fileIngestor, embedder, timeProvider, logger, noiseFilteringService, settings,
-            embedDrainPump, measurements, scope, entryTypeClassifier)
+            embedDrainPump, measurements, scope, entryTypeClassifier, retryDelays)
     {
         _noiseShadowObserver = noiseShadowObserver;
         _noiseEntryStore = noiseEntryStore;

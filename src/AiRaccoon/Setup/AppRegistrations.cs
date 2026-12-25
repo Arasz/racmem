@@ -59,6 +59,7 @@ internal static partial class AppRegistrations
             services.AddSingleton(options);
             services.AddHttpClient();
             services.AddSingleton(TimeProvider.System);
+            services.AddSingleton<JobRetryDelays>();
             services.AddRequiredSingleton<IDecisionStore, SqliteDecisionStore>();
             services.AddRequiredSingleton<IDecisionService, DecisionService>();
             services.RegisterEncryptionServices(options);

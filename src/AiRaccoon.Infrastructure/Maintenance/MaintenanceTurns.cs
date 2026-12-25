@@ -77,7 +77,7 @@ public sealed class MaintenanceJobTurn(
 {
     // The runner already warns once per failure with the job's name, so a retry adds only Debug.
     public ILaneTopic CreateTopic() => new LaneTopic<MaintenanceJobRequest>("maintenance.job", pump,
-        RunAsync, TimeSpan.FromMinutes(5), timeProvider, recorder, logger, LogLevel.Debug);
+        RunAsync, TimeSpan.FromMinutes(5), timeProvider, recorder, logger, LogLevel.Debug, maxAttempts: 1);
 
     private async Task RunAsync(MaintenanceJobRequest request, CancellationToken cancellationToken)
     {
@@ -137,7 +137,7 @@ public sealed class ModelMigrationTurn(
 
     public ILaneTopic CreateTopic() => new LaneTopic<ModelMigrationRequest>("model.migration", pump,
         (_, cancellationToken) => RunAsync(cancellationToken), TimeSpan.FromMinutes(5), timeProvider, recorder,
-        logger, LogLevel.Debug);
+        logger, LogLevel.Debug, maxAttempts: 1);
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {

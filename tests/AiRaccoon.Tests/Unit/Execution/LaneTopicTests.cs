@@ -83,6 +83,30 @@ public sealed class LaneTopicTests
     }
 
     [Fact]
+    public async Task ARequestDuringAFailingTurn_StillRuns_WithOneAttempt()
+    {
+        var pump = Pump();
+        var runs = 0;
+        var topic = new LaneTopic<string>("t", pump, (_, _) =>
+        {
+            if (++runs == 1)
+            {
+                pump.TryEnqueue("a");
+                throw new InvalidOperationException("boom");
+            }
+
+            return Task.CompletedTask;
+        }, TimeSpan.FromMinutes(1), _time, _recorder, _logger, maxAttempts: 1);
+        pump.TryEnqueue("a");
+
+        await topic.RunOneAsync(TestContext.Current.CancellationToken);
+        await topic.RunOneAsync(TestContext.Current.CancellationToken);
+
+        runs.ShouldBe(2);
+        _logger.Collector.GetSnapshot().ShouldNotContain(r => r.Id.Id == 542);
+    }
+
+    [Fact]
     public async Task ATurnLongerThanExpected_IsLogged_AndNotCancelled()
     {
         var cancelled = true;

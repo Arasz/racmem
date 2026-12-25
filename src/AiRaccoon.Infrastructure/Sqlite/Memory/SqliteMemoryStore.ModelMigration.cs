@@ -31,7 +31,9 @@ public sealed partial class SqliteMemoryStore
         }
 
         await using var connection = await factory.OpenBankAsync(cancellationToken);
-        return await embedder.StartMigrationAsync(connection, provider, model, baseUrl, timeProvider.GetUtcNow(),
-            cancellationToken);
+        var config = await embedder.StartMigrationAsync(connection, provider, model, baseUrl,
+            timeProvider.GetUtcNow(), cancellationToken);
+        retryDelays?.Clear();
+        return config;
     }
 }
