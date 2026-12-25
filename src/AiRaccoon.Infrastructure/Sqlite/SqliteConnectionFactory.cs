@@ -1,4 +1,6 @@
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using AiRaccoon.Core.Encryption;
 using AiRaccoon.Core.Setup;
 using AiRaccoon.Infrastructure.Options;
@@ -21,6 +23,12 @@ public sealed partial class SqliteConnectionFactory(
     IEncryptionKeyResolver keyResolver,
     ILogger<SqliteConnectionFactory>? logger = null) : ISqliteConnectionFactory
 {
+    /// <summary>The last key and sidecar record that matched; spares each later open the PBKDF2 run.</summary>
+    private volatile VerifiedKey? _verifiedKey;
+
+    /// <summary>Test seam: called on each PBKDF2 run of the post-open key check.</summary>
+    internal Action? KeyStretched { get; init; }
+
     private const string BankStateSql =
         "SELECT (SELECT data_version FROM pragma_data_version) AS DataVersion, " +
         "(SELECT schema_version FROM pragma_schema_version) AS SchemaVersion, " +
@@ -364,19 +372,33 @@ public sealed partial class SqliteConnectionFactory(
             return;
         }
 
-        var sidecar = new KeyCheckSidecar(BankPath);
+        var sidecar = new KeyCheckSidecar(BankPath, KeyStretched);
         try
         {
             var record = sidecar.Read();
             if (record is null)
             {
-                sidecar.MintIfMissing(key);
+                if (sidecar.MintIfMissing(key) is { } minted)
+                {
+                    _verifiedKey = VerifiedKey.Of(key, minted);
+                }
+
                 return;
             }
 
-            if (!KeyCheckSidecar.Verifies(record, key))
+            var candidate = VerifiedKey.Of(key, record);
+            if (_verifiedKey?.Matches(candidate) == true)
             {
-                sidecar.Rewrite(key);
+                return;
+            }
+
+            if (sidecar.Reproduces(record, key))
+            {
+                _verifiedKey = candidate;
+            }
+            else
+            {
+                _verifiedKey = VerifiedKey.Of(key, sidecar.Rewrite(key));
                 if (logger is not null)
                 {
                     Log.KeyCheckRewritten(logger, BankPath);
@@ -439,6 +461,20 @@ public sealed partial class SqliteConnectionFactory(
         await OpenWithPragmasAsync(connection, cancellationToken);
         EnsureKeyCheck(key);
         return connection;
+    }
+
+    /// <summary>A key, held only as its SHA-256, and the sidecar record it reproduced.</summary>
+    private sealed record VerifiedKey(byte[] KeyHash, KeyCheckRecord Record)
+    {
+        public static VerifiedKey Of(string key, KeyCheckRecord record) =>
+            new(SHA256.HashData(Encoding.UTF8.GetBytes(key)), record);
+
+        public bool Matches(VerifiedKey other) =>
+            CryptographicOperations.FixedTimeEquals(KeyHash, other.KeyHash) &&
+            Record.Iterations == other.Record.Iterations &&
+            Record.BankId.AsSpan().SequenceEqual(other.Record.BankId) &&
+            Record.Salt.AsSpan().SequenceEqual(other.Record.Salt) &&
+            Record.Tag.AsSpan().SequenceEqual(other.Record.Tag);
     }
 
     /// <summary>
