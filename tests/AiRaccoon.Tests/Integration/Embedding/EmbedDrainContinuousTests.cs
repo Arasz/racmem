@@ -253,22 +253,15 @@ public sealed class EmbedDrainContinuousTests : IDisposable
             new SqliteSettingsStore(_factory),
             new EmbedDrainReporter(NoOpMeasurementRecorder.Instance, TimeProvider.System), TimeProvider.System,
             TestTelemetry.None, NullLogger<EmbedDrainTurn>.Instance);
-        using var cts = new CancellationTokenSource();
-        var scheduler = TestData.ExecuteAlone(turn);
-        await scheduler.StartAsync(cts.Token);
-
+        var topic = turn.CreateTopic();
         pump.TryEnqueue(new EmbedDrainRequest(EmbedCorpus.Memory));
 
-        var left = 130L;
-        for (var attempt = 0; attempt < 500 && left > 0; attempt++)
+        while (await topic.RunOneAsync(ct))
         {
-            await Task.Delay(20, ct);
-            left = await connection.ExecuteScalarAsync<long>(
-                "SELECT COUNT(*) FROM entries WHERE embed_state = 'pending'");
         }
 
-        left.ShouldBe(0);
-        await scheduler.StopAsync(ct);
+        (await connection.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM entries WHERE embed_state = 'pending'"))
+            .ShouldBe(0);
     }
 
     private static EntryEmbedder NewEntryEmbedder() =>
@@ -290,7 +283,9 @@ public sealed class EmbedDrainContinuousTests : IDisposable
             """,
             Enumerable.Range(0, rows).Select(_ => new
             {
-                key = Guid.NewGuid().ToString("N"), scope = project is null ? "shared" : "project", project
+                key = Guid.NewGuid().ToString("N"),
+                scope = project is null ? "shared" : "project",
+                project
             }));
 
     private static Task SeedCodeAsync(SqliteConnection connection, string project, int rows) =>

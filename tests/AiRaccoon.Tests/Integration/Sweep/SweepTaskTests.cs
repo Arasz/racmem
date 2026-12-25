@@ -169,7 +169,7 @@ public sealed class SweepTaskTests : IDisposable
         var lane = new FlushBesideTurns();
         var (task, pump) = ThreeProjectSweep(projectId =>
         {
-            lane.Ran.Enqueue(projectId);
+            lane.Record(projectId);
             if (projectId == "p1")
             {
                 lane.QueueFlush();
@@ -188,7 +188,7 @@ public sealed class SweepTaskTests : IDisposable
         var lane = new FlushBesideTurns();
         var (task, pump) = ThreeProjectSweep(projectId =>
         {
-            lane.Ran.Enqueue(projectId);
+            lane.Record(projectId);
             if (projectId == "p1")
             {
                 throw new InvalidOperationException("p1 fails");

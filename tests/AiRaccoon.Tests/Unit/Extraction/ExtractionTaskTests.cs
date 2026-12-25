@@ -655,7 +655,7 @@ public sealed class ExtractionTaskTests
         var lane = new FlushBesideTurns();
         var (store, task, pump) = ThreeProjectExtraction(projectId =>
         {
-            lane.Ran.Enqueue(projectId);
+            lane.Record(projectId);
             if (projectId == "p1")
             {
                 lane.QueueFlush();
@@ -675,7 +675,7 @@ public sealed class ExtractionTaskTests
         var lane = new FlushBesideTurns();
         var (store, task, pump) = ThreeProjectExtraction(projectId =>
         {
-            lane.Ran.Enqueue(projectId);
+            lane.Record(projectId);
             if (projectId == "p1")
             {
                 throw new InvalidOperationException("p1 fails");

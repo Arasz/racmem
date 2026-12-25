@@ -10,27 +10,36 @@ internal sealed class FlushBesideTurns
 {
     private readonly IEventPump<string> _flushes = new EventPump<string>(new PumpTopic(1, 1, true));
 
-    public ConcurrentQueue<string> Ran { get; } = new();
+    private readonly ConcurrentQueue<string> _ran = new();
+    private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _expected = int.MaxValue;
+
+    public void Record(string entry)
+    {
+        _ran.Enqueue(entry);
+        if (_ran.Count >= _expected)
+        {
+            _reached.TrySetResult();
+        }
+    }
 
     public void QueueFlush() => _flushes.TryEnqueue("flush");
 
-    /// <summary>Runs the lane until <paramref name="count" /> entries ran or 5 s passed.</summary>
+    /// <summary>Runs the lane until <paramref name="count" /> entries ran, or returns what ran after 5 s.</summary>
     public async Task<string[]> RunAsync(ILaneTopic topic, int count, CancellationToken cancellationToken)
     {
         var flush = new LaneTopic<string>("flush", _flushes, (name, _) =>
         {
-            Ran.Enqueue(name);
+            Record(name);
             return Task.CompletedTask;
         }, TimeSpan.FromSeconds(1), TimeProvider.System, null, NullLogger.Instance);
+        _expected = count;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var lane = new Lane([flush, topic]).RunAsync(stop.Token);
-        for (var attempt = 0; attempt < 500 && Ran.Count < count; attempt++)
-        {
-            await Task.Delay(10, cancellationToken);
-        }
+        await Task.WhenAny(_reached.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken));
 
         await stop.CancelAsync();
         await lane.ContinueWith(_ => { }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-        return [.. Ran];
+        return [.. _ran];
     }
 }

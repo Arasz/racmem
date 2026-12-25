@@ -10,8 +10,8 @@ using Microsoft.Extensions.Logging;
 namespace AiRaccoon.Infrastructure.Extraction;
 
 /// <summary>
-///     Shared extraction on the background scheduler: while enabled, every turn proposes or promotes
-///     each project's committed memories to the shared tier (dedup, idempotent, never delete).
+///     Shared extraction on the background scheduler: while enabled, a pass proposes or promotes each project's
+///     committed memories to the shared tier, one project per turn (dedup, idempotent, never delete).
 ///     Off by default, settings-driven, and best-effort per project.
 /// </summary>
 public sealed partial class ExtractionTask(
