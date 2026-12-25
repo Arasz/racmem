@@ -50,6 +50,7 @@ public sealed class AppRunnerSettingsRoutingTests : IDisposable
     [Fact]
     public async Task AnEncryptionCommand_NeverCallsTheAcquireFunction()
     {
+        await File.WriteAllBytesAsync(Path.Combine(_dataRoot, "memory.db"), [], TestContext.Current.CancellationToken);
         var acquireCalls = 0;
 
         var (exit, _) = await Run(

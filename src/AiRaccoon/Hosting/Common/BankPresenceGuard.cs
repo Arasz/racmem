@@ -16,8 +16,8 @@ internal sealed class BankMissingException(string message) : Exception(message);
 ///     must never mint a bank at a mistyped <c>--data-root</c>. The default root keeps today's
 ///     bootstrap unconditionally (path identity, not whether the flag was passed); any other root
 ///     with no bank file yet is refused before the caller ever probes a port or spawns a process.
-///     <c>serve</c>, <c>encryption</c> and <c>doctor</c> never call this — they open or create the
-///     bank themselves, so they stay exempt structurally, without a flag.
+///     <c>serve</c>, <c>doctor</c> and the <c>encryption</c> bootstrap verbs never call this: they open or create
+///     the bank themselves. <c>encryption list</c> and <c>unset</c> call it when no sidecar exists.
 /// </summary>
 internal static class BankPresenceGuard
 {
