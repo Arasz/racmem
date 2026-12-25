@@ -44,8 +44,13 @@ public sealed class KeyCheckSidecar
         UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
         UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
 
-    public KeyCheckSidecar(string bankPath)
+    private readonly Action? _onStretch;
+
+    /// <param name="bankPath">The bank the sidecar belongs to.</param>
+    /// <param name="onStretch">Called on each derivation this instance runs.</param>
+    public KeyCheckSidecar(string bankPath, Action? onStretch = null)
     {
+        _onStretch = onStretch;
         Guard.IsNotNullOrWhiteSpace(bankPath);
         FilePath = PathFor(bankPath);
     }
@@ -94,57 +99,76 @@ public sealed class KeyCheckSidecar
     }
 
     /// <summary>True when <paramref name="key" /> reproduces <paramref name="record" />'s tag.</summary>
-    public static bool Verifies(KeyCheckRecord record, string key)
+    public static bool Verifies(KeyCheckRecord record, string key) => Verifies(record, key, null);
+
+    /// <summary><see cref="Verifies(KeyCheckRecord,string)" />, reporting the derivation to this instance.</summary>
+    public bool Reproduces(KeyCheckRecord record, string key) => Verifies(record, key, _onStretch);
+
+    private static bool Verifies(KeyCheckRecord record, string key, Action? onStretch)
     {
         Guard.IsNotNull(record);
         Guard.IsNotNullOrEmpty(key);
-        return CryptographicOperations.FixedTimeEquals(ComputeTag(record.BankId, record.Salt, record.Iterations, key), record.Tag);
+        return CryptographicOperations.FixedTimeEquals(
+            ComputeTag(record.BankId, record.Salt, record.Iterations, key, onStretch), record.Tag);
     }
 
     /// <summary>
     ///     Mints a fresh record for <paramref name="key" /> only when the sidecar is absent. A
     ///     concurrent winner — even a corrupt write — is left exactly as it is; this never overwrites.
     /// </summary>
-    public void MintIfMissing(string key)
+    /// <returns>The record this call wrote, or null when a sidecar was already there.</returns>
+    public KeyCheckRecord? MintIfMissing(string key)
     {
         Guard.IsNotNullOrEmpty(key);
         if (File.Exists(FilePath))
         {
-            return;
+            return null;
         }
 
+        var record = Mint(key);
         try
         {
-            WriteOwnerOnly(FilePath, Record(key), FileMode.CreateNew);
+            WriteOwnerOnly(FilePath, Serialize(record), FileMode.CreateNew);
         }
         catch (IOException)
         {
             // Lost the race to mint: another opener already created it — leave it in place.
+            return null;
         }
+
+        return record;
     }
 
     /// <summary>Rewrites the sidecar for <paramref name="key" />, atomically (temp + rename).</summary>
     /// <exception cref="KeyCheckViolation">An existing sidecar is group/other-readable — refused, never chmoded.</exception>
-    public void Rewrite(string key)
+    /// <returns>The record now stored.</returns>
+    public KeyCheckRecord Rewrite(string key)
     {
         Guard.IsNotNullOrEmpty(key);
         EnsurePrivate();
 
         var tempPath = $"{FilePath}.{Guid.NewGuid():N}.tmp";
-        WriteOwnerOnly(tempPath, Record(key), FileMode.CreateNew);
+        var record = Mint(key);
+        WriteOwnerOnly(tempPath, Serialize(record), FileMode.CreateNew);
         File.Move(tempPath, FilePath, true);
+        return record;
     }
 
-    private static byte[] Record(string key)
+    private KeyCheckRecord Mint(string key)
     {
         var bankId = RandomNumberGenerator.GetBytes(BankIdLength);
         var salt = RandomNumberGenerator.GetBytes(SaltLength);
         var iterations = IsRawKeyLiteral(key) ? 0 : WorkFactorIterations;
 
-        var iterationsBytes = new byte[IterationsLength];
-        BinaryPrimitives.WriteInt32BigEndian(iterationsBytes, iterations);
+        return new KeyCheckRecord(bankId, salt, iterations, ComputeTag(bankId, salt, iterations, key, _onStretch));
+    }
 
-        return [.. bankId, .. salt, .. iterationsBytes, .. ComputeTag(bankId, salt, iterations, key)];
+    private static byte[] Serialize(KeyCheckRecord record)
+    {
+        var iterationsBytes = new byte[IterationsLength];
+        BinaryPrimitives.WriteInt32BigEndian(iterationsBytes, record.Iterations);
+
+        return [.. record.BankId, .. record.Salt, .. iterationsBytes, .. record.Tag];
     }
 
     /// <summary>
@@ -158,8 +182,13 @@ public sealed class KeyCheckSidecar
     ///     <paramref name="iterations" /> is 0 for a raw SQLCipher key literal — 32 bytes already as
     ///     random as PBKDF2 output, so the stretch is skipped and HKDF runs on it directly.
     /// </summary>
-    private static byte[] ComputeTag(byte[] bankId, byte[] salt, int iterations, string key)
+    private static byte[] ComputeTag(byte[] bankId, byte[] salt, int iterations, string key, Action? onStretch)
     {
+        if (iterations > 0)
+        {
+            onStretch?.Invoke();
+        }
+
         var keyBytes = Encoding.UTF8.GetBytes(key);
         var keyMaterial = iterations > 0
             ? Rfc2898DeriveBytes.Pbkdf2(keyBytes, salt, iterations, HashAlgorithmName.SHA256, TagLength)

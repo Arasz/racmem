@@ -8,6 +8,7 @@ using AiRaccoon.Infrastructure.Sqlite.Encryption;
 using AiRaccoon.Infrastructure.Sqlite.Encryption.Providers;
 using AiRaccoon.Setup.Cli.Commands;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Testing;
 using Shouldly;
 using Xunit;
 using xRetry.v3;
@@ -775,5 +776,78 @@ public sealed class SqliteConnectionFactoryEncryptionTests : IDisposable
 
         public Task<Passphrase> GetPassphraseAsync(EncryptionData encryptionData, CancellationToken cancellationToken = default) =>
             Task.FromResult(new Passphrase(Source) { Value = passphrase });
+    }
+
+    [RetryFact]
+    public async Task AHundredOpens_VerifyTheKeyOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var stretches = 0;
+        var factory = CountingFactory("a-passphrase", () => Interlocked.Increment(ref stretches));
+
+        await OpenAndCloseAsync(factory, ct);
+        await Task.WhenAll(Enumerable.Range(0, 99).Select(_ => Task.Run(() => OpenAndCloseAsync(factory, ct), ct)));
+
+        stretches.ShouldBe(1);
+    }
+
+    [RetryFact]
+    public async Task AChangedSidecar_IsVerifiedAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var stretches = 0;
+        var factory = CountingFactory("a-passphrase", () => Interlocked.Increment(ref stretches));
+        await OpenAndCloseAsync(factory, ct);
+        var sidecar = new KeyCheckSidecar(factory.BankPath);
+        sidecar.Rewrite("another-passphrase");
+
+        await OpenAndCloseAsync(factory, ct);
+
+        stretches.ShouldBe(3, "the mint, the check of the changed record, and the rewrite");
+        KeyCheckSidecar.Verifies(sidecar.Read()!, "a-passphrase").ShouldBeTrue();
+    }
+
+    [RetryFact]
+    public async Task ARekey_AfterACachedCheck_RewritesTheSidecar()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var factory = Factory("old-key");
+        await OpenAndCloseAsync(factory, ct);
+        await OpenAndCloseAsync(factory, ct);
+
+        await factory.RekeyBankAsync("new-key", ct);
+
+        var record = new KeyCheckSidecar(factory.BankPath).Read();
+        KeyCheckSidecar.Verifies(record!, "new-key").ShouldBeTrue();
+    }
+
+    [RetryFact]
+    public async Task AReadableByOthersSidecar_WarnsOnEachOpen_AlsoAfterACachedCheck()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var ct = TestContext.Current.CancellationToken;
+        var logger = new FakeLogger<SqliteConnectionFactory>();
+        var factory = new SqliteConnectionFactory(Options(), Resolver(Options(), new StubEncryptionKeyProvider("a-passphrase")), logger);
+        await OpenAndCloseAsync(factory, ct);
+        await OpenAndCloseAsync(factory, ct);
+        File.SetUnixFileMode(KeyCheckSidecar.PathFor(factory.BankPath),
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+
+        await OpenAndCloseAsync(factory, ct);
+        await OpenAndCloseAsync(factory, ct);
+
+        logger.Collector.GetSnapshot().Count(r => r.Id.Id == 906).ShouldBe(2);
+    }
+
+    private SqliteConnectionFactory CountingFactory(string passphrase, Action onStretch) =>
+        new(Options(), Resolver(Options(), new StubEncryptionKeyProvider(passphrase))) { KeyStretched = onStretch };
+
+    private static async Task OpenAndCloseAsync(SqliteConnectionFactory factory, CancellationToken cancellationToken)
+    {
+        await using var connection = await factory.OpenBankAsync(cancellationToken);
     }
 }

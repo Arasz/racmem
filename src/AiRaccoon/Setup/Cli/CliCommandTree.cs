@@ -123,7 +123,7 @@ internal static class CliCommandTree
             Description = "MCP transport; proxy relays to one HTTP backend, which is the default",
             HelpName = TransportHelpName
         });
-        root.Add(new Option<string>("--data-root") { Description = "Bank data root; must precede the verb", HelpName = "path" });
+        root.Add(new Option<string>("--data-root") { Description = $"Bank data root; {DataRootSetting.EnvironmentVariable} when absent; must precede the verb", HelpName = "path" });
         root.Add(new Option<InstallScope>("--install-scope") { Description = "Install scope; must precede the verb", HelpName = "user|project" });
         root.Add(new Option<bool>("--quiet") { Description = "Quiet mode: Warning and above go to a file beside the bank, nothing reaches stdout/stderr" });
         root.Add(new Option<string>(LogLevelSetting.OptionName)
@@ -715,7 +715,8 @@ internal static class CliCommandTree
         {
             new Command("interval", "WAL checkpoint cadence in minutes; positive integer, default 60")
                 { new Argument<string>("minutes") { HelpName = "minutes" } },
-            new Command("vacuum-interval", "VACUUM and ANALYZE cadence in days; positive integer, default 7")
+            new Command("vacuum-interval",
+                    $"VACUUM and ANALYZE cadence in days; positive integer, default every {BankMaintenanceConfigKeys.DefaultVacuumInterval.TotalHours} hours")
                 { new Argument<string>("days") { HelpName = "days" } },
             new Command("embed-rows-per-run",
                     $"Embed drain rows per pass, both corpora; {BankMaintenanceConfigKeys.MinEmbedRowsPerRun} to {BankMaintenanceConfigKeys.MaxEmbedRowsPerRun}, default {BankMaintenanceConfigKeys.DefaultEmbedRowsPerRun}")

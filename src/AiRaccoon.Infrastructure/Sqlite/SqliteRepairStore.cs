@@ -3,6 +3,7 @@ using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Projects;
 using AiRaccoon.Infrastructure.Embedding;
 using AiRaccoon.Infrastructure.Ingestion;
+using AiRaccoon.Infrastructure.Maintenance;
 using Dapper;
 
 namespace AiRaccoon.Infrastructure.Sqlite;
@@ -27,7 +28,8 @@ public sealed class SqliteRepairStore(
     IFileTypeMatcher fileTypeMatcher,
     IEmbeddingService embeddingService,
     IMemoryStore store,
-    TimeProvider timeProvider) : IRepairStore
+    TimeProvider timeProvider,
+    JobRetryDelays? retryDelays = null) : IRepairStore
 {
     public async Task<ReingestRepairReport> ReportReingestAsync(CancellationToken cancellationToken = default)
     {
@@ -68,5 +70,6 @@ public sealed class SqliteRepairStore(
         await connection.ExecuteAsync(new CommandDefinition(MemorySql.RequestRepair,
             new { kind = kind.ToKey(), requestedAt = timeProvider.GetUtcNow().ToUnixTimeSeconds(), mapJson = projectIdsMapJson },
             cancellationToken: cancellationToken));
+        retryDelays?.Clear();
     }
 }

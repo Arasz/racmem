@@ -6,13 +6,26 @@ namespace AiRaccoon.Tests.Unit.Maintenance;
 
 /// <summary>
 ///     Bank-maintenance settings keys pin the settings-table contract the hosted service reads:
-///     checkpoint interval (default 60 min) and vacuum interval (default 7 days); bad values
+///     checkpoint interval (default 60 min) and vacuum interval (default <see cref="BankMaintenanceConfigKeys.DefaultVacuumInterval" />); bad values
 ///     fall back to the defaults, never throw.
 /// </summary>
 [Trait(TestCategories.Category, TestCategories.Unit)]
 [Trait(TestCategories.Speed, TestCategories.Fast)]
 public sealed class BankMaintenanceConfigKeysTests
 {
+    [Fact]
+    public void VacuumIntervalHelp_NamesTheDefault()
+    {
+        var help = AiRaccoon.Setup.Cli.CliCommandTree.BuildFullRootCommand()
+            .Subcommands.Single(c => c.Name == "settings")
+            .Subcommands.Single(c => c.Name == "maintenance")
+            .Subcommands.Single(c => c.Name == "store")
+            .Subcommands.Single(c => c.Name == "vacuum-interval").Description;
+
+        help.ShouldNotBeNull().ShouldEndWith(
+            $"default every {BankMaintenanceConfigKeys.DefaultVacuumInterval.TotalHours} hours");
+    }
+
     [Fact]
     public void KeyNames_AreTheSettingsContract()
     {

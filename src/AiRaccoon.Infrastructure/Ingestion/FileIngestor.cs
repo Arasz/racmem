@@ -37,6 +37,9 @@ public sealed class FileIngestor(
         "UPDATE entries SET chunk_index = @chunkIndex, total_chunks = @totalChunks "
         + "WHERE id = @id AND (chunk_index <> @chunkIndex OR total_chunks <> @totalChunks)";
 
+    /// <summary>The most chunk rows one write transaction inserts.</summary>
+    internal const int ChunksPerCommit = 200;
+
     private static readonly FileSniffer Sniffer = new();
 
     /// <summary>
@@ -281,22 +284,13 @@ public sealed class FileIngestor(
     ///     Leaves every freshly inserted row `embed_state = 'pending'` — the caller enqueues
     ///     the corpus's drain once it is safe to (see <see cref="IngestDirectoryAsync" />).
     /// </summary>
-    private Task<InsertedChunks> InsertChunksAsync(SqliteConnection connection,
-        string projectId, string path, string content, IFileTypeHandler handler, string? context,
-        CancellationToken cancellationToken) =>
-        scope.IsReserved(projectId)
-            ? connection.InWriteTransactionAsync(() => InsertChunksCoreAsync(connection, projectId, path, content,
-                handler, context, cancellationToken), cancellationToken)
-            : InsertChunksCoreAsync(connection, projectId, path, content, handler, context, cancellationToken);
-
-    private async Task<InsertedChunks> InsertChunksCoreAsync(SqliteConnection connection,
+    private async Task<InsertedChunks> InsertChunksAsync(SqliteConnection connection,
         string projectId, string path, string content, IFileTypeHandler handler, string? context,
         CancellationToken cancellationToken)
     {
-        var hashes = new List<string>();
         if (BinaryContent.IsBinary(content))
         {
-            return new InsertedChunks(0, hashes);
+            return new InsertedChunks(0, []);
         }
 
         var resolvedContext = context ?? ContextNaming.ProjectContext(projectId);
@@ -305,17 +299,11 @@ public sealed class FileIngestor(
         var chunks = handler.Chunker.ChunkWithHeadings(content, chunkMaxTokens, chunkOverlayTokens, chunkCountTokens);
         if (chunks.Count == 0)
         {
-            return new InsertedChunks(0, hashes);
+            return new InsertedChunks(0, []);
         }
 
         var now = timeProvider.GetUtcNow().ToUnixTimeSeconds();
 
-        // Resolve source once for all chunks from this file.
-        var source = await sourceStore.ResolveOrCreateOnConnectionAsync(
-            connection, SourceType.File, path, null, null, cancellationToken);
-
-        // Every row, new or rediscovered, takes its document position here; notes citing the file follow its rows,
-        // and total_chunks counts the whole (ctx, source_file) partition. An id-order recompute would misplace edits.
         var rows = DocumentChunks.Distinct(path, chunks);
         var bucketParams = new
         {
@@ -325,6 +313,116 @@ public sealed class FileIngestor(
             context_label = bucket.ContextLabel,
             workspace_id = bucket.WorkspaceId
         };
+
+        // The shared project keeps one transaction for the whole file: an ownership conflict on any
+        // chunk must leave none of the file behind. Chunking stays above, outside the write lock.
+        var rowsPerCommit = scope.IsReserved(projectId) ? Math.Max(rows.Count, 1) : ChunksPerCommit;
+        MirrorTarget? target = null;
+        var inserted = 0;
+        var written = 0;
+        foreach (var block in rows.Chunk(rowsPerCommit))
+        {
+            await connection.InWriteTransactionAsync(async () =>
+            {
+                target ??= await ReadMirrorTargetAsync(connection, path, bucketParams, rows.Count, cancellationToken);
+                foreach (var row in block)
+                {
+                    var chunk = row.Chunk.Text;
+                    var hash = row.Hash;
+                    // SourcePathQuery ANDs a "file#section" anchor against the FTS {source_file section}
+                    // columns; the chunker reports the heading path in force at each chunk (docs/adr/0048,
+                    // #549), and the anchor only ever names its leaf.
+                    var section = row.Chunk.SectionLabel();
+                    var existingId = await connection.ExecuteScalarAsync<long?>(
+                        Def(MemorySql.SelectChunkIdByPathAndHashInBucket,
+                            new
+                            {
+                                hash,
+                                path,
+                                scope = bucket.Scope,
+                                projectId = bucket.ProjectId,
+                                contextLabel = bucket.ContextLabel,
+                                workspaceId = bucket.WorkspaceId
+                            }, cancellationToken));
+
+                    if (existingId is null)
+                    {
+                        // ON CONFLICT DO NOTHING: affected rows already says whether this
+                        // call won the insert or a concurrent same-bucket insert got there first — no
+                        // follow-up SELECT needed to find out.
+                        var affected = await connection.ExecuteAsync(
+                            Def(MemorySql.InsertRebudgetEntry,
+                                new
+                                {
+                                    hash,
+                                    path,
+                                    value = chunk,
+                                    sourceFile = path,
+                                    section,
+                                    scope = bucket.Scope,
+                                    projectId = bucket.ProjectId,
+                                    contextLabel = bucket.ContextLabel,
+                                    workspaceId = bucket.WorkspaceId,
+                                    agentId = (string?)null,
+                                    createdAt = now,
+                                    updatedAt = now,
+                                    sourceId = target.SourceId,
+                                    entryType = target.EntryType,
+                                    ttlDays = target.TtlDays,
+                                    chunkIndex = row.Position,
+                                    totalChunks = target.TotalChunks
+                                },
+                                cancellationToken));
+                        if (affected > 0)
+                        {
+                            inserted++;
+                        }
+
+                        if (scope.IsReserved(projectId) && affected == 0)
+                        {
+                            var owner = await connection.ExecuteScalarAsync<string?>(Def(
+                                "SELECT project_id FROM entries WHERE scope = 'shared' AND path = @path AND hash = @hash",
+                                new { path, hash }, cancellationToken));
+                            if (owner != projectId)
+                            {
+                                throw new ArgumentException($"shared-project-conflict: '{path}' already has a shared chunk owned by another project; the watch cannot take ownership.");
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    var chunkId = existingId.Value;
+                    await connection.ExecuteAsync(
+                        Def(MemorySql.SetChunkPosition, new { id = chunkId, chunkIndex = row.Position, totalChunks = target.TotalChunks, section },
+                            cancellationToken));
+                }
+
+                written += block.Length;
+                if (written == rows.Count)
+                {
+                    foreach (var (id, chunkIndex) in DocumentChunks.After(rows.Count, target.Citing))
+                    {
+                        await connection.ExecuteAsync(Def(SetCitingPosition,
+                            new { id, chunkIndex, totalChunks = target.TotalChunks }, cancellationToken));
+                    }
+                }
+            }, cancellationToken);
+        }
+
+        return new InsertedChunks(inserted > 0 ? 1 : 0, rows.Select(row => row.Hash).ToList());
+    }
+
+    /// <summary>What every row of one file shares, read inside the first write block.</summary>
+    private async Task<MirrorTarget> ReadMirrorTargetAsync(SqliteConnection connection, string path,
+        object bucketParams, int rowCount, CancellationToken cancellationToken)
+    {
+        // Resolve source once for all chunks from this file.
+        var source = await sourceStore.ResolveOrCreateOnConnectionAsync(
+            connection, SourceType.File, path, null, null, cancellationToken);
+
+        // Every row, new or rediscovered, takes its document position here; notes citing the file follow its rows,
+        // and total_chunks counts the whole (ctx, source_file) partition. An id-order recompute would misplace edits.
         var previous = await connection.QueryFirstOrDefaultAsync<MirrorMetadata>(Def(
             """
             SELECT entry_type AS EntryType, ttl_days AS TtlDays
@@ -337,88 +435,7 @@ public sealed class FileIngestor(
         var ttlDays = previous?.TtlDays;
         var citing = (await connection.QueryAsync<(long Id, long ChunkIndex)>(Def(MemorySql.SelectCitingRows, bucketParams, cancellationToken)))
             .Select(row => new PartitionRow(row.Id, false, row.ChunkIndex)).ToList();
-        var totalChunks = rows.Count + citing.Count;
-        var inserted = 0;
-        foreach (var row in rows)
-        {
-            var chunk = row.Chunk.Text;
-            var hash = row.Hash;
-            hashes.Add(hash);
-            // SourcePathQuery ANDs a "file#section" anchor against the FTS {source_file section}
-            // columns; the chunker reports the heading path in force at each chunk (docs/adr/0048,
-            // #549), and the anchor only ever names its leaf.
-            var section = row.Chunk.SectionLabel();
-            var existingId = await connection.ExecuteScalarAsync<long?>(
-                Def(MemorySql.SelectChunkIdByPathAndHashInBucket,
-                    new
-                    {
-                        hash,
-                        path,
-                        scope = bucket.Scope,
-                        projectId = bucket.ProjectId,
-                        contextLabel = bucket.ContextLabel,
-                        workspaceId = bucket.WorkspaceId
-                    }, cancellationToken));
-
-            if (existingId is null)
-            {
-                // ON CONFLICT DO NOTHING: affected rows already says whether this
-                // call won the insert or a concurrent same-bucket insert got there first — no
-                // follow-up SELECT needed to find out.
-                var affected = await connection.ExecuteAsync(
-                    Def(MemorySql.InsertRebudgetEntry,
-                        new
-                        {
-                            hash,
-                            path,
-                            value = chunk,
-                            sourceFile = path,
-                            section,
-                            scope = bucket.Scope,
-                            projectId = bucket.ProjectId,
-                            contextLabel = bucket.ContextLabel,
-                            workspaceId = bucket.WorkspaceId,
-                            agentId = (string?)null,
-                            createdAt = now,
-                            updatedAt = now,
-                            sourceId = source.Id,
-                            entryType,
-                            ttlDays,
-                            chunkIndex = row.Position,
-                            totalChunks
-                        },
-                        cancellationToken));
-                if (affected > 0)
-                {
-                    inserted++;
-                }
-
-                if (scope.IsReserved(projectId) && affected == 0)
-                {
-                    var owner = await connection.ExecuteScalarAsync<string?>(Def(
-                        "SELECT project_id FROM entries WHERE scope = 'shared' AND path = @path AND hash = @hash",
-                        new { path, hash }, cancellationToken));
-                    if (owner != projectId)
-                    {
-                        throw new ArgumentException($"shared-project-conflict: '{path}' already has a shared chunk owned by another project; the watch cannot take ownership.");
-                    }
-                }
-
-                continue;
-            }
-
-            var chunkId = existingId.Value;
-            await connection.ExecuteAsync(
-                Def(MemorySql.SetChunkPosition, new { id = chunkId, chunkIndex = row.Position, totalChunks, section },
-                    cancellationToken));
-        }
-
-        foreach (var (id, chunkIndex) in DocumentChunks.After(rows.Count, citing))
-        {
-            await connection.ExecuteAsync(Def(SetCitingPosition, new { id, chunkIndex, totalChunks }, cancellationToken));
-        }
-
-        return new InsertedChunks(inserted > 0 ? 1 : 0, hashes);
+        return new MirrorTarget(source.Id, entryType, ttlDays, citing, rowCount + citing.Count);
     }
 
     private async Task<string?> ResolveContextAsync(SqliteConnection connection, string projectId,
@@ -513,4 +530,7 @@ public sealed class FileIngestor(
     private readonly record struct InsertedChunks(int Rows, List<string> Hashes);
 
     private sealed record MirrorMetadata(string? EntryType, long? TtlDays);
+
+    private sealed record MirrorTarget(long SourceId, string? EntryType, long? TtlDays, List<PartitionRow> Citing,
+        long TotalChunks);
 }

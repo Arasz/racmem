@@ -1,6 +1,8 @@
 using AiRaccoon.Core.Memory;
 using Dapper;
 
+using AiRaccoon.Infrastructure.Maintenance;
+
 namespace AiRaccoon.Infrastructure.Sqlite.Memory;
 
 /// <summary>IModelMigrationStore's half of SqliteMemoryStore (ADR-0076), split out to its own file for the same reason ISettingsStore's four methods left the main file (WP8's size ratchet).</summary>
@@ -31,7 +33,11 @@ public sealed partial class SqliteMemoryStore
         }
 
         await using var connection = await factory.OpenBankAsync(cancellationToken);
-        return await embedder.StartMigrationAsync(connection, provider, model, baseUrl, timeProvider.GetUtcNow(),
-            cancellationToken);
+        var config = await embedder.StartMigrationAsync(connection, provider, model, baseUrl,
+            timeProvider.GetUtcNow(), cancellationToken);
+        retryDelays?.Clear();
+        // Committed: the embedding lane need not wait for the next maintenance check.
+        migrationPump?.TryEnqueue(new ModelMigrationRequest());
+        return config;
     }
 }

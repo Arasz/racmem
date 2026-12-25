@@ -42,6 +42,71 @@ public sealed class LaneTopicTests
     }
 
     [Fact]
+    public async Task LaneTopic_TwentyIdleTurns_RecordNoLag()
+    {
+        var pump = Pump();
+        var topic = Topic(pump);
+
+        for (var i = 0; i < 20; i++)
+        {
+            pump.TryEnqueue("a");
+            await topic.RunOneAsync(TestContext.Current.CancellationToken);
+        }
+
+        _recorder.Recorded.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task LaneTopic_OneLateRequest_RecordsOne1AndOne0()
+    {
+        var pump = Pump();
+        var late = true;
+        var topic = Topic(pump, (_, _) =>
+        {
+            if (late)
+            {
+                late = false;
+                pump.TryEnqueue("b");
+            }
+
+            return Task.CompletedTask;
+        });
+        pump.TryEnqueue("a");
+
+        for (var i = 0; i < 5; i++)
+        {
+            await topic.RunOneAsync(TestContext.Current.CancellationToken);
+            pump.TryEnqueue("a");
+        }
+
+        _recorder.Recorded.Select(m => m.Value).ShouldBe([1, 0]);
+    }
+
+    [Fact]
+    public async Task ARequestDuringAFailingTurn_StillRuns_WithOneAttempt()
+    {
+        var pump = Pump();
+        var runs = 0;
+        var topic = new LaneTopic<string>("t", pump, (_, _) =>
+        {
+            if (++runs == 1)
+            {
+                pump.TryEnqueue("a");
+                throw new InvalidOperationException("boom");
+            }
+
+            return Task.CompletedTask;
+        }, TimeSpan.FromMinutes(1), _time, _recorder, _logger, maxAttempts: 1);
+        pump.TryEnqueue("a");
+
+        await topic.RunOneAsync(TestContext.Current.CancellationToken);
+        await topic.RunOneAsync(TestContext.Current.CancellationToken);
+
+        runs.ShouldBe(2);
+        _logger.Collector.GetSnapshot().ShouldNotContain(r => r.Id.Id == 542);
+    }
+
+    [Fact]
     public async Task ATurnLongerThanExpected_IsLogged_AndNotCancelled()
     {
         var cancelled = true;

@@ -1,5 +1,7 @@
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Hosting.Common;
+using AiRaccoon.Infrastructure.Sqlite;
+using AiRaccoon.Infrastructure.Sqlite.Encryption;
 using AiRaccoon.Settings;
 
 namespace AiRaccoon.Setup.Cli.Commands;
@@ -130,8 +132,8 @@ internal sealed class ConfigCommands(
                 ["repair", "project-ids"] => await projectIdsRepair.RunAsync(parsedCliArgs, cliInput.Options.DataRoot, streams, ctx),
                 ["encryption", "bitwarden"] => await encryptionCommands.BitwardenAsync(parsedCliArgs, store, streams, ctx),
                 ["encryption", "1password"] => await encryptionCommands.OnePasswordAsync(store, streams, ctx),
-                ["encryption", "list"] => await encryptionCommands.ShowAsync(store, streams, ctx),
-                ["encryption", "unset"] => await encryptionCommands.UnsetAsync(store, streams, ctx),
+                ["encryption", "list"] => await ExistingBankOnlyAsync(cliInput, () => encryptionCommands.ShowAsync(store, streams, ctx)),
+                ["encryption", "unset"] => await ExistingBankOnlyAsync(cliInput, () => encryptionCommands.UnsetAsync(store, streams, ctx)),
                 ["encryption", "migrate"] => await encryptionCommands.MigrateAsync(streams, ctx),
                 ["serve", "observability"] => await serve.Observability(cliInput, streams, ctx),
                 ["serve"] => await serve.StartNode(cliInput, streams, ctx),
@@ -199,6 +201,18 @@ internal sealed class ConfigCommands(
             await streams.WriteErrorLineAsync(CliFailureFormatting.Format(ex, cliInput.ServerConfig.Options.DataRoot));
             return CliFailureErrorCode.For(ex);
         }
+    }
+
+    /// <summary>Runs <paramref name="verb" /> only where a bank or its encryption sidecar already exists, so a mistyped root stays empty.</summary>
+    private static Task<int> ExistingBankOnlyAsync(CliInput cliInput, Func<Task<int>> verb)
+    {
+        var options = cliInput.ServerConfig.Options;
+        if (!File.Exists(EncryptionSourceSidecar.PathFor(SqliteConnectionFactory.BankPathFor(options))))
+        {
+            BankPresenceGuard.EnsureExists(options);
+        }
+
+        return verb();
     }
 
     /// <summary>The F39 guard runs first, so a mistyped root gets NoBank rather than a new bank.</summary>

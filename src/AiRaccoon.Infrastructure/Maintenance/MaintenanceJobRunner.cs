@@ -2,6 +2,7 @@ using System.Diagnostics;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Embedding;
+using AiRaccoon.Infrastructure.Sqlite;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
@@ -28,8 +29,14 @@ public sealed record MaintenanceDue(
 public sealed partial class MaintenanceJobRunner(
     TimeProvider timeProvider,
     IMeasurementRecorder measurements,
-    ILogger<MaintenanceJobRunner> logger)
+    ILogger<MaintenanceJobRunner> logger,
+    JobRetryDelays? retryDelays = null)
 {
+    private readonly JobRetryDelays _delays = retryDelays ?? new JobRetryDelays(timeProvider);
+
+    // Each attempt waits the bank's 5 s busy timeout or more, so two can use the whole 10 s shutdown window.
+    private readonly BusyRetry _stampRetry = new(2, TimeSpan.Zero, timeProvider);
+
     /// <summary>Asks every job whether it is due and runs none of them.</summary>
     public async Task<MaintenanceDue> FindDueAsync(SqliteConnection connection,
         IReadOnlyList<IMaintenanceJob> jobs, CancellationToken cancellationToken = default)
@@ -73,6 +80,11 @@ public sealed partial class MaintenanceJobRunner(
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(job);
 
+        if (_delays.IsWaiting(job.Name))
+        {
+            return (false, null);
+        }
+
         try
         {
             return (await job.HasWorkAsync(connection, cancellationToken), null);
@@ -86,6 +98,11 @@ public sealed partial class MaintenanceJobRunner(
     private async Task<(bool Due, MaintenanceJobOutcome? Failure)> CheckAsync(SqliteConnection connection,
         IMaintenanceJob job, DateTimeOffset now, CancellationToken cancellationToken)
     {
+        if (_delays.IsWaiting(job.Name))
+        {
+            return (false, null);
+        }
+
         try
         {
             // Reads the ledger's connection, so a broken settings read fails this job only.
@@ -134,6 +151,7 @@ public sealed partial class MaintenanceJobRunner(
         DateTimeOffset now, CancellationToken cancellationToken)
     {
         var started = Stopwatch.GetTimestamp();
+        var generation = _delays.Generation;
         bool createdWork;
         try
         {
@@ -144,15 +162,28 @@ public sealed partial class MaintenanceJobRunner(
             // One job's failure must not stop the rest, and must not stamp the ledger: an
             // unstamped job retries next pass, which is the behaviour a transient lock wants.
             Log.JobFailed(logger, job.DisplayName, job.Name, ex);
+            _delays.Failed(job.Name, generation);
             return new MaintenanceJobOutcome(job.Name, false, ex.Message);
         }
 
-        await connection.ExecuteAsync(new CommandDefinition(
-            """
-            INSERT INTO maintenance_jobs (name, last_run_at, run_count) VALUES (@name, @now, 1)
-            ON CONFLICT(name) DO UPDATE SET last_run_at = @now, run_count = run_count + 1
-            """,
-            new { name = job.Name, now = now.ToUnixTimeSeconds() }, cancellationToken: cancellationToken));
+        try
+        {
+            // The work is done: neither a lock nor a shutdown may make it run again.
+            await _stampRetry.RunAsync(() => connection.ExecuteAsync(
+                """
+                INSERT INTO maintenance_jobs (name, last_run_at, run_count) VALUES (@name, @now, 1)
+                ON CONFLICT(name) DO UPDATE SET last_run_at = @now, run_count = run_count + 1
+                """,
+                new { name = job.Name, now = now.ToUnixTimeSeconds() }), CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            JobRetryDelays.Log.StampFailed(logger, job.DisplayName, job.Name, ex);
+            _delays.Failed(job.Name, generation);
+            return new MaintenanceJobOutcome(job.Name, false, ex.Message);
+        }
+
+        _delays.Succeeded(job.Name);
         var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         Log.JobRan(logger, job.DisplayName, job.Name, elapsedMs);
         await RecordJobMetricsAsync(connection, job, elapsedMs, now, cancellationToken);
