@@ -184,7 +184,7 @@ The cause of the reported 1000 % CPU use is still not proven. This amendment doe
 | Two lanes, coalesced requests, VACUUM handoff, flushes on lane 2 | built |
 | Decision items 3 (deferral), 4, 5, and lag on change | built (slice S2) |
 | Item 8, order | built (slice S2), without priority embed (slice S8) |
-| Items 1, 2 | planned, slice S4 |
+| Items 1, 2 | built (slice S4) |
 | Items 6, 7, one project in each turn | planned, slice S5 |
 | Status, failure reports, item 11 | planned, slice S6 |
 | Items 12, 13 | planned, slice S7 |
@@ -221,7 +221,7 @@ The cause of the reported 1000 % CPU use is still not proven. This amendment doe
 
 ## Consequences
 
-- Indexing after a mass edit takes longer, because at most 4 digests run at once (planned, slice S4). The owner accepts delays.
+- Indexing after a mass edit takes longer, because at most 4 digests run at once (slice S4). The owner accepts delays.
 - A repair that a user asks for waits for its turn in lane 2.
 - Vacuum can delay both lanes. Foreground writes can still hit the existing 5-second SQLite busy timeout.
 - Long lane 2 turns and failed log writes can still cause drops. A full buffer may retain roughly 30–100 MB

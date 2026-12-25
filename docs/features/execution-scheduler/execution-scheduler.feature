@@ -23,7 +23,6 @@ Feature: All background work goes through a two-lane executor
       When the executor runs
       Then one embedding turn and one other turn run at the same time and no third turn starts
 
-    # Planned, slice S4.
     Scenario: Many watched files change at once
       Given 40 changed files in several watches
       When the watch scheduler ticks

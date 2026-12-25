@@ -113,4 +113,4 @@ stays one event, because the old name still seems to exist on some disks.
 Consequence: no change is lost to a busy bank, and no scan is needed. For a short time after a rename, both paths or
 neither path can be in the index.
 
-This is planned in slice S4 and not built. It replaces decision 2 for a busy digest.
+This is built (slice S4). It replaces decision 2 for a busy digest.
