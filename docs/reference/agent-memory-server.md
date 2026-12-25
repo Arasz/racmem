@@ -560,7 +560,7 @@ own idle timeout — stop it with racmem serve --restart --port <n>`.
 | Option | Values | Default |
 |---|---|---|
 | `--transport` | `proxy`, `http` (`stdio` and `https` are rejected at parse) | `proxy` |
-| `--data-root <path>` | any (`~` expanded) | `~/.ai-raccoon` |
+| `--data-root <path>` | any (`~` expanded) | `~/.ai-raccoon`, from `AIRACCOON_DATA_ROOT` when the flag is absent |
 | `--install-scope` | `user`, `project` | `user` |
 | `--port <n>` | `1`-`65535`; `0` (random free port) is `serve`-only | `7721` |
 | `--quiet` | flag | off |
