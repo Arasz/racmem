@@ -217,5 +217,3 @@ has every name; the records keep theirs, because a record is frozen.
 |---|---|
 | 0028 | Skipped when 0029 was written; no document ever occupied it and nothing references it. Recorded so the numbering gate can tell a deliberate skip from a lost file. |
 | 0138 | Claimed by a search-scope record that has not landed on this branch; the number is reserved so a second record cannot take it. Delete this row when that record lands. |
-| 0173 | Claimed by the background-scheduler change on an open branch; the number is reserved so a second record cannot take it. Delete this row when that record lands. |
-| 0174 | Claimed by the background-scheduler change on an open branch; the number is reserved so a second record cannot take it. Delete this row when that record lands. |
