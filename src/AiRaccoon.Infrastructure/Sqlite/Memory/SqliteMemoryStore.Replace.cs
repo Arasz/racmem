@@ -113,7 +113,7 @@ public sealed partial class SqliteMemoryStore
     ///     </para>
     ///     <para>
     ///         The ingest leaves its row(s) `embed_state = 'pending'` and deliberately does NOT run
-    ///         inside the prune's transaction — each insert autocommits, so by the time this method
+    ///         inside the prune's transaction — the file's inserts commit before it returns, so by the time this method
     ///         enqueues the embed-drain signal below, the rows it is signaling for already exist.
     ///         Only the prune takes the write lock, and only for one DELETE. A crash between the two
     ///         leaves the stale rows exactly where today's code leaves them, so the window costs
