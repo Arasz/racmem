@@ -54,12 +54,14 @@ Feature: All background work goes through a two-lane executor
       When the first turn ends
       Then the drain requests another turn without waiting for a timer
 
+    # Planned, slice S8.
     Scenario: The sweep has more expired entries than one turn may take
       Given more than 128 expired entries across projects where destructive cleanup is permitted
       When the sweep completes its pass
       Then each turn examines at most 128 project entry rows and deletes at most 128 actual entry rows
       And all eligible rows in the pass are deleted
 
+    # Planned, slice S8.
     Scenario: The first sweep page contains no eligible rows
       Given the first 128 project entry rows are ineligible or shared-protected
       And later rows are eligible
@@ -68,6 +70,7 @@ Feature: All background work goes through a two-lane executor
       And a later turn deletes the eligible rows
       And every protected row remains
 
+    # Planned, slice S8.
     Scenario: Extraction reads the shared index
       Given more shared entries than one read may take
       When extraction runs a turn
@@ -126,6 +129,7 @@ Feature: All background work goes through a two-lane executor
 
   Rule: Lane 1 visits priority before backlog in each round
 
+    # Planned, slice S8.
     Scenario: A memory is added behind a large backlog
       Given 10000 rows wait for an embedding
       When an agent adds a memory with several chunks just after the priority visit
@@ -171,17 +175,20 @@ Feature: All background work goes through a two-lane executor
 
   Rule: A tool call waits outside the executor for its scheduled result
 
+    # Planned, slice S8.
     Scenario: A manual cleanup needs multiple sweep turns
       Given a caller requests cleanup for a project that needs multiple pages
       When the executor runs those pages with other topic turns between them
       Then the caller receives the full candidates and deleted hashes after the final turn
       And a dry run through the same pages returns candidates and performs no deletions
 
+    # Planned, slice S8.
     Scenario: A sharing call needs multiple extraction turns
       Given a sharing call needs more than one bounded read
       When the executor completes the operation
       Then the caller receives the existing sharing result
 
+    # Planned, slice S8.
     Scenario: A scheduled operation cannot complete
       Given a tool caller submits an operation for execution
       When the queue refuses it, the operation fails terminally, the caller cancels or the host shuts down
@@ -190,6 +197,7 @@ Feature: All background work goes through a two-lane executor
 
   Rule: A full digest topic loses no file
 
+    # Not built. ADR-0174 amendment 2026-12-25 keeps digests in the watch scheduler (D1), so there is no digest topic.
     Scenario: A mass edit is larger than the digest topic
       Given more file changes than the digest topic can hold
       When the executor has finished
