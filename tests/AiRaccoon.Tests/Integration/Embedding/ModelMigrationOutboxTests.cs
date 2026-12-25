@@ -1,4 +1,13 @@
 using AiRaccoon.Core.Memory;
+using NSubstitute;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.AI;
+using AiRaccoon.Setup;
+using AiRaccoon.Infrastructure.Maintenance;
+using AiRaccoon.Infrastructure.Embedding;
+using AiRaccoon.Infrastructure.Execution;
+using AiRaccoon.Core.Projects;
+using AiRaccoon.Core.EventPump;
 using AiRaccoon.Infrastructure.Options;
 using AiRaccoon.Infrastructure.Sqlite;
 using Dapper;
@@ -182,4 +191,119 @@ public sealed class ModelMigrationOutboxTests : IAsyncLifetime
         string Engine,
         long StartedAt,
         long? FinishedAt);
+
+    [RetryFact]
+    public async Task ACommittedMigration_StartsWithoutALane2Turn()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var root = CreateTempRoot();
+        try
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.RegisterMemoryServices(new InfrastructureOptions { DataRoot = root, Scope = InstallScope.User });
+            await using var provider = services.BuildServiceProvider();
+            await using (var connection = await provider.GetRequiredService<ISqliteConnectionFactory>()
+                             .OpenBankAsync(ct))
+            {
+                await connection.ExecuteAsync(
+                    "INSERT INTO settings (key, value) VALUES ('embedding.engine', 'old')");
+            }
+
+            await provider.GetRequiredService<IModelMigrationStore>()
+                .StartModelMigrationAsync("local", null, null, ct);
+
+            // Only the embedding lane runs: no maintenance check gets a turn.
+            foreach (var topic in provider.GetRequiredService<ExecutorLanes>().Embedding)
+            {
+                await topic.RunOneAsync(ct);
+            }
+
+            await using var bank = await provider.GetRequiredService<ISqliteConnectionFactory>().OpenBankAsync(ct);
+            (await bank.ExecuteScalarAsync<long>(
+                "SELECT COUNT(*) FROM model_migration WHERE finished_at IS NOT NULL")).ShouldBe(1);
+        }
+        finally
+        {
+            TestData.DeleteTempRoot(root);
+        }
+    }
+
+    [RetryTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunningDrain_CannotWriteAnOldEngineVector(bool rowFails)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await _factory.OpenBankAsync(ct);
+        await connection.ExecuteAsync(
+            """
+            INSERT INTO settings (key, value) VALUES ('embedding.provider', 'local'), ('embedding.engine', 'test:local:old');
+            INSERT INTO entries (hash, project_id, value, scope, created_at, updated_at)
+            VALUES ('h1', 'acme', 'a row the drain is embedding', 'project', 0, 0);
+            """);
+        var service = new CommitDuringCallEmbeddingService(rowFails);
+        var embedder = TestData.CreateEntryEmbedder(service, Substitute.For<IModelMigrationLease>(),
+            new FakeTimeProvider(FixedNow), new VecDimensionReconciler());
+        service.Commit = async () =>
+        {
+            await using var other = await _factory.OpenBankAsync(ct);
+            await embedder.StartMigrationAsync(other, "local", "new", null, FixedNow, ct);
+        };
+
+        await embedder.EmbedPendingBatchAsync(connection, 32, ct);
+
+        (await connection.ExecuteScalarAsync<string>("SELECT embed_state FROM entries")).ShouldBe("pending");
+        (await connection.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM vec_entries")).ShouldBe(0);
+        (await connection.ExecuteScalarAsync<long>("SELECT embed_attempts FROM entries")).ShouldBe(0);
+    }
+
+    /// <summary>Commits a migration inside the first model call, which then answers or fails for the row.</summary>
+    private sealed class CommitDuringCallEmbeddingService(bool rowFails)
+        : IEmbeddingService, IEmbeddingGenerator<string, Embedding<float>>
+    {
+        public Func<Task>? Commit { get; set; }
+
+        public string EngineFingerprint(string provider, string? model, string? baseUrl) => $"test:{provider}:{model}";
+
+        public IEmbeddingGenerator<string, Embedding<float>> CreateGenerator(EmbeddingSettings settings) => this;
+
+        public string TrimQueryToWindow(EmbeddingSettings settings, string query) => query;
+
+        public string DocumentText(EmbeddingSettings settings, string text) => text;
+
+        public double? RelevanceFloor(EmbeddingSettings settings) => null;
+
+        public int ResolveChunkBudgetFor(EmbeddingSettings settings) => 512;
+
+        public int ResolveDimensions(EmbeddingSettings settings) => 384;
+
+        public IEmbeddingTokenizer? ResolveTokenizer(EmbeddingSettings settings) => null;
+
+        public async Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(IEnumerable<string> values,
+            EmbeddingGenerationOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            var texts = values.ToList();
+            if (Commit is { } commit)
+            {
+                Commit = null;
+                await commit();
+            }
+
+            if (rowFails && texts.Any(text => text.StartsWith("a row", StringComparison.Ordinal)))
+            {
+                throw new InvalidOperationException("this row cannot be embedded");
+            }
+
+            return new GeneratedEmbeddings<Embedding<float>>(
+                texts.Select(_ => new Embedding<float>(new float[384])));
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose()
+        {
+        }
+    }
 }
+

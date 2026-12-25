@@ -118,7 +118,7 @@ public class CliArgsTests
     [Fact]
     public void Parse_NoArgs_ReturnsDefaultOptionsAndNoCommand()
     {
-        CliArgs.TryParse([], out var parsed);
+        CliArgs.TryParse([], out var parsed, static _ => null);
 
         parsed!.CommandPath.ShouldBeEmpty();
         parsed.Errors.ShouldBeEmpty();

@@ -4,18 +4,18 @@
   "source": "docs/work/records/wip/2026-12-13-background-scheduler-plan.md",
   "decision": "docs/adr/0174-all-background-work-goes-through-a-two-lane-executor.md",
   "scope": [
-    "All background work runs as execution requests through one executor with two lanes",
+    "All background work runs as execution requests through one executor with two lanes; digests and folder scans stay in the watch scheduler",
     "One typed topic per request type",
-    "Priority embed requests for direct add_memory and ingest writes",
-    "Each sweep turn uses one project and connection and examines and deletes at most 128 entry rows",
-    "Bounded extraction read and result-preserving cleanup and sharing requests",
+    "Priority embed requests for direct add_memory and ingest writes (planned, S8)",
+    "Each sweep turn uses one project and connection and examines and deletes at most 128 entry rows (planned, S8)",
+    "Bounded extraction read and result-preserving cleanup and sharing requests (planned, S8)",
     "Vacuum handoff for scheduled vacuum and one-off vector-table reclaim",
     "One flush batch per round with follow-up turns for remaining logs",
-    "Four-hour default vacuum interval and configurable 16384-entry default log buffer"
+    "Configurable 16384-entry default log buffer"
   ],
   "outOfScope": [
     "watchdogs",
-    "CPU caps: digest limit, ONNX thread cap, GC mode",
+    "CPU caps: ONNX thread cap, GC mode",
     "parallel reads inside one task",
     "foreground embedding on the search and add_memory request paths"
   ],
@@ -47,10 +47,17 @@
     { "ruling": "Lag means the topic is not empty; the drain figure is the start count minus the processed count", "from": "owner, 2026-12-13, round 2" },
     { "ruling": "Priority embedding is its own topic, controlled by types", "from": "owner, 2026-12-13, round 2" },
     { "ruling": "Vacuum every 4 hours; delays are acceptable", "from": "owner, 2026-12-13, round 2" },
-    { "ruling": "Flushes go through the executor; watchdogs stay separate; increase the log buffer", "from": "owner, 2026-12-13, round 2" }
+    { "ruling": "Flushes go through the executor; watchdogs stay separate; increase the log buffer", "from": "owner, 2026-12-13, round 2" },
+    { "ruling": "D1: digests stay in the watch scheduler, process limit starts at 4 (planned, S4). Replaces round 2, rulings 5 and 7, for digests", "from": "owner, 2026-12-25" },
+    { "ruling": "D2: check VACUUM every 1 h, run only with enough free pages (planned, S5). Replaces round 2, ruling 1: vacuum every 4 hours", "from": "owner, 2026-12-25" },
+    { "ruling": "D3: VACUUM and repairs are deferred during a migration (built). Replaces: an active turn finishes first", "from": "owner, 2026-12-25" },
+    { "ruling": "D5: no ONNX thread limit until the benchmark", "from": "owner, 2026-12-25" },
+    { "ruling": "D6: no three fast tries for jobs and migration (built). Replaces round 2, ruling 8, for these topics", "from": "owner, 2026-12-25" },
+    { "ruling": "O1: the four earlier commitments ship in this task (planned, S8)", "from": "owner, 2026-12-25" },
+    { "ruling": "O5: the branch merges to main only after the benchmark shows no client slowdown", "from": "owner, 2026-12-25" }
   ],
   "assumptions": [
-    "Lane order: priority, backlog, migration; log flush, metrics flush, maintenance, digest, scan, sweep, extraction",
+    "Lane order: migration, priority, backlog; log flush, metrics flush, maintenance check, maintenance job, sweep, extraction",
     "Keep existing service batch sizes where defined, including 2000 rows per log flush turn",
     "A row's attempt limit is the one the service uses today, else 3",
     "Each timer keeps its current interval, except vacuum",

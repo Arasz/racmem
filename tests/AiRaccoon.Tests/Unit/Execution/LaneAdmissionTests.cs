@@ -71,6 +71,53 @@ public sealed class LaneAdmissionTests
         await admission.CloseAsync(ct).WaitAsync(Bound, ct);
     }
 
+    [Fact]
+    public async Task AWaitingCloser_IsDeferred_WhenTheTurnBecomesLong()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var admission = new LaneAdmission();
+        await admission.EnterTurnAsync(ct);
+        var ran = false;
+        var closer = admission.RunClosedAsync(() =>
+        {
+            ran = true;
+            return Task.CompletedTask;
+        }, ct);
+        closer.IsCompleted.ShouldBeFalse();
+
+        admission.MarkLongTurn();
+
+        (await closer.WaitAsync(TimeSpan.FromSeconds(10), ct)).ShouldBeFalse();
+        ran.ShouldBeFalse();
+        admission.IsClosed.ShouldBeFalse();
+        admission.ExitTurn();
+    }
+
+    [Fact]
+    public async Task AFailedLongTurn_ClearsItsMark()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var admission = new LaneAdmission();
+        await admission.EnterTurnAsync(ct);
+        admission.MarkLongTurn();
+        (await admission.RunClosedAsync(() => Task.CompletedTask, ct)).ShouldBeFalse();
+
+        admission.ExitTurn();
+
+        (await admission.RunClosedAsync(() => Task.CompletedTask, ct)).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task MarkingWithNoRunningTurn_DefersNothing()
+    {
+        var admission = new LaneAdmission();
+
+        admission.MarkLongTurn();
+
+        (await admission.RunClosedAsync(() => Task.CompletedTask, TestContext.Current.CancellationToken))
+            .ShouldBeTrue();
+    }
+
     private sealed class ClosingTopic(LaneAdmission admission) : ILaneTopic
     {
         private int _runs;

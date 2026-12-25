@@ -9,18 +9,25 @@ Feature: All background work goes through a two-lane executor
       Given a timer, a file event, a write or a tool call
       When it has background work to start
       Then it only puts a request in a topic
+      # Digests and folder scans are exempt (ADR-0174, amendment 2026-12-25): the watch scheduler runs them.
 
     Scenario: New code starts its own background loop
       Given a loop, timer or task that is not on the approved list
       When the architecture test runs
       Then it fails and names the file
 
-  Rule: At most two background tasks run at once
+  Rule: Each lane runs one turn at a time, and digests and scans have their own process limit
 
     Scenario: Both lanes have many requests
       Given several requests in each lane
       When the executor runs
-      Then one embedding task and one other task run at the same time and no third task starts
+      Then one embedding turn and one other turn run at the same time and no third turn starts
+
+    # Planned, slice S4.
+    Scenario: Many watched files change at once
+      Given 40 changed files in several watches
+      When the watch scheduler ticks
+      Then at most 4 digests and 1 folder scan run in the process
 
     Scenario: A foreground request needs an embedding
       Given both background lanes have active turns
@@ -30,9 +37,9 @@ Feature: All background work goes through a two-lane executor
   Rule: A lane serves each ready topic once per round in the declared order
 
     Scenario: All lane 2 topics have requests and two topics stay busy
-      Given every lane 2 topic has a request and logs and digests have more work after one turn
+      Given every lane 2 topic has a request and logs have more work after one turn
       When lane 2 completes a round
-      Then it runs one turn each for log flush, metrics flush, maintenance, watch digest, folder scan, sweep and extraction in that order
+      Then it runs one turn each for log flush, metrics flush, maintenance check, maintenance job, sweep and extraction in that order
       And it returns to the log topic at the start of the next round
 
   Rule: A turn takes at most the task's unit limit
@@ -47,12 +54,14 @@ Feature: All background work goes through a two-lane executor
       When the first turn ends
       Then the drain requests another turn without waiting for a timer
 
+    # Planned, slice S8.
     Scenario: The sweep has more expired entries than one turn may take
       Given more than 128 expired entries across projects where destructive cleanup is permitted
       When the sweep completes its pass
       Then each turn examines at most 128 project entry rows and deletes at most 128 actual entry rows
       And all eligible rows in the pass are deleted
 
+    # Planned, slice S8.
     Scenario: The first sweep page contains no eligible rows
       Given the first 128 project entry rows are ineligible or shared-protected
       And later rows are eligible
@@ -61,6 +70,7 @@ Feature: All background work goes through a two-lane executor
       And a later turn deletes the eligible rows
       And every protected row remains
 
+    # Planned, slice S8.
     Scenario: Extraction reads the shared index
       Given more shared entries than one read may take
       When extraction runs a turn
@@ -78,10 +88,26 @@ Feature: All background work goes through a two-lane executor
       When its topic becomes empty and no row waits
       Then the figure returns to 0
 
-  Rule: A request that fails three times is dropped
+    Scenario: An idle server
+      Given no work for 10 minutes
+      When the timers keep sending requests
+      Then no lag figure is written to the bank
+
+  Rule: A request that fails three times is dropped, except a maintenance job and a model migration
+
+    Scenario: A maintenance job fails every time
+      Given a job whose turn always fails
+      When the checks continue
+      Then it runs once and then waits 15 s, twice as long after each failure, up to 1 h
+      And a model migration waits up to 5 minutes
+
+    Scenario: A new user request clears the delay
+      Given a failed migration or repair waits for its next try
+      When the user requests it again
+      Then it can run at the next check
 
     Scenario: A request fails every time
-      Given a request whose turn always fails
+      Given a request, other than a job or a migration, whose turn always fails
       When it has failed 3 times
       Then it is dropped and the other requests run
 
@@ -103,6 +129,7 @@ Feature: All background work goes through a two-lane executor
 
   Rule: Lane 1 visits priority before backlog in each round
 
+    # Planned, slice S8.
     Scenario: A memory is added behind a large backlog
       Given 10000 rows wait for an embedding
       When an agent adds a memory with several chunks just after the priority visit
@@ -111,6 +138,7 @@ Feature: All background work goes through a two-lane executor
 
   Rule: A maintenance job runs as one request at a time
 
+    # Replaced by ADR-0174 amendment 2026-12-25 item 6, planned in slice S5: hourly check, run only with free pages.
     Scenario: The default vacuum cadence elapses
       Given no configured vacuum interval and 4 hours have passed since the last regular vacuum
       When lane 2 takes the maintenance request
@@ -121,8 +149,14 @@ Feature: All background work goes through a two-lane executor
       When lane 2 checks whether the vacuum is due
       Then no vacuum turn is due
 
+    Scenario: A job that closes lane 1 meets a migration turn
+      Given lane 1 runs a model migration turn
+      When lane 2 takes a job that needs lane 1 closed
+      Then the job is deferred with no ledger stamp and no failure
+      And lane 2 goes on with the log flush and the next check queues the job again
+
     Scenario: A vacuum job waits for an active turn
-      Given lane 1 has an active turn and more requests are queued
+      Given lane 1 has an active turn that is not a migration and more requests are queued
       When lane 2 takes the regular vacuum or vector-table reclaim request
       Then the active turn finishes before the vacuum job starts
       And no new lane 1 turn starts before the job exits
@@ -141,17 +175,20 @@ Feature: All background work goes through a two-lane executor
 
   Rule: A tool call waits outside the executor for its scheduled result
 
+    # Planned, slice S8.
     Scenario: A manual cleanup needs multiple sweep turns
       Given a caller requests cleanup for a project that needs multiple pages
       When the executor runs those pages with other topic turns between them
       Then the caller receives the full candidates and deleted hashes after the final turn
       And a dry run through the same pages returns candidates and performs no deletions
 
+    # Planned, slice S8.
     Scenario: A sharing call needs multiple extraction turns
       Given a sharing call needs more than one bounded read
       When the executor completes the operation
       Then the caller receives the existing sharing result
 
+    # Planned, slice S8.
     Scenario: A scheduled operation cannot complete
       Given a tool caller submits an operation for execution
       When the queue refuses it, the operation fails terminally, the caller cancels or the host shuts down
@@ -160,6 +197,7 @@ Feature: All background work goes through a two-lane executor
 
   Rule: A full digest topic loses no file
 
+    # Not built. ADR-0174 amendment 2026-12-25 keeps digests in the watch scheduler (D1), so there is no digest topic.
     Scenario: A mass edit is larger than the digest topic
       Given more file changes than the digest topic can hold
       When the executor has finished

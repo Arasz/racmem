@@ -30,7 +30,7 @@ public sealed partial class ChunkBoundaryRepairJob(
 
     public TimeSpan? Interval => null;
 
-    public bool RewritesEntries => true;
+    public bool NeedsEmbeddingLaneClosed => true;
 
     public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {

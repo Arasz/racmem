@@ -1,0 +1,1189 @@
+{
+  "task_id": "air-executor-review-improvements-apply",
+  "task_description_ref": "docs/work/records/wip/2026-12-25-background-work-review/synthesis-plan.md",
+  "task_context": "Source: synthesis-plan.md phases A, B, C; owner rulings 2026-12-25 (D1-D6 accepted; VACUUM: check every 1 h, run only with enough free pages). Slices are PRs into feature/execution-scheduler: S1 merge main and decisions; S2 phase A code; S3 digest cost; S4 watch limits; S5 upkeep; S6 status and signals; S7 migration slices, shutdown; S8 the four earlier executor commitments, join. Then bench-merge-gate, then the owner merges. The owner merges to main. No force push. TDD: the named test is red before the code. Version 6.3.0 for the branch.\nRULES FOR ALL STEPS: each parallel lane has its own worktree and build output. Run only the named tests; CI runs the rest. New log events use the range below; LoggerMessageEventIdTests checks for duplicates. Only the changelog owner of a slice (a-close-docs, b6 for S3 to S5, c1-work-status, c3, d4) edits the changelog and docs/reference/logging-event-ids.md. Paths marked new do not exist yet.\nPARALLEL (build only; see LANDING): after S1: {a2, a-lane-order, b1, b2, b4-one-scan}. Phase A then runs in series: a4, a3-defer-closers, a3-migration-start, a-close-docs. b4-digest-limit then b4-busy-requeue run beside it. After a3-migration-start: b3. After a-close-docs: b5, and b6 when b4-busy-requeue is also done. In S6: {c1-drain-figure, c4, c5-lane-restart}, then c5-direct-embed-signal, then c1-work-status. In S7: {c2, c3}. S8 is serial: d1, d2, d3, d4, join. Then the benchmark.\nLANDING: PRs merge in the order S1 to S8, although lanes build in parallel. S3 and S4 stay open until S2 is merged, so S2 contains phase A only. Record the merge SHAs of S1, S2 and S4: they are the benchmark arms \"PR\", \"PR + A\" and \"PR + A + B\".\nDECIDED BY THE OWNER: O1 the four earlier commitments are in scope as slice S8. O5 #1046 merges to main only after bench-merge-gate shows no client slowdown; this replaces the timing of D4. The defaults stand: O2 an explicit vacuum-interval-days changes only the cadence; O3 the job.pending-embed.* and job.code-reindex.* metrics are removed; O4 VACUUM and repairs stay deferred between migration slices; O6 failed sweep and extraction turns get no fast retry. No open decision blocks a step.\nEVENT IDS (547-600 is free in src today): S2 547-549, b4-digest-limit 550-551, b4-busy-requeue 552-553, b4-one-scan 554, b6 555-557, b3 and b5 558-559, c4 560-561, c5-lane-restart 562-563, c5-direct 564, c1 565-566, c2 567-568, c3 569-570, S8 571-579.\nCHANGES TO THE SYNTHESIS: B1-B3 go to the feature branch, not to main. Its \"A2, A4, A5 in parallel\" is not possible: A2 and A4 share LaneTopic.cs, and A4 and A5 share AppRegistrations.cs. C5 comes before the C1 status (the synthesis has the reverse), so the status covers the final set of topics. \"Measure after B4\" moves after the join.\nRETIRED OR LATER (synthesis \"Do later\"): sink lane, ONNX thread limit, sqlite3_interrupt, paged retention, stored last sweep time. Startup checkpoint delay (H9): measured by the benchmark; if start is more than 1 s slower than 6.2.0 with a 1 GB WAL, a new step makes it a lane 2 request before release. If H4 still fails, add the sink lane. The synthesis asks for a measurement before C2 and C4; that moves after the join by owner ruling. Not planned, no work package covers them: the add_memory lookup by value with no index, and the code-engine change that marks all code rows in one transaction, and each commit makes other pooled connections repeat the schema pass at their next open.",
+  "loop": "high",
+  "source_refs": [
+    "docs/work/records/wip/2026-12-25-background-work-review/synthesis-plan.md",
+    "docs/work/records/wip/2026-12-25-background-work-review/review-1-blind.md",
+    "docs/work/records/wip/2026-12-25-background-work-review/review-2-accept-modify.md",
+    "docs/work/records/wip/2026-12-25-background-work-review/review-3-refine.md",
+    "docs/adr/0174-all-background-work-goes-through-a-two-lane-executor.md",
+    "docs/work/records/wip/2026-12-13-background-scheduler-plan.md"
+  ],
+  "research_ref": "docs/work/records/wip/2026-12-25-background-work-review/synthesis-plan.md",
+  "steps": [
+    {
+      "id": "a1-merge-main",
+      "goal": "The branch contains main (6.2.0) and names one version, 6.3.0.",
+      "instructions": "DONE on task/air-executor-review-improvements-apply (5b691f14). Only the landing is left. SLICE PR: S1. Work package A1. Merge origin/main with a merge commit; no rebase, no force push. A trial merge conflicts only in VERSION, docs/adr/README.md and docs/changelog/README.md. Set VERSION to 6.3.0, rename the 6.1.0 changelog file, correct 6.1.0 in ADR-0174. Keep ADR-0175 from main. PR S1 MUST land as a merge commit: a squash loses the ancestry and PR #1046 stays in conflict. SIMPLER SHAPE: none, this is the minimum. Rejected: rebase (needs a force push).",
+      "effort": "low",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [],
+      "files": [
+        "VERSION",
+        "docs/adr/README.md",
+        "docs/changelog/README.md",
+        "docs/changelog/6.1.0-one-scheduler-runs-background-tasks.md",
+        "docs/changelog/6.3.0-one-executor-runs-background-work.md",
+        "docs/adr/0174-all-background-work-goes-through-a-two-lane-executor.md"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "main is an ancestor of the feature branch after S1 lands, and #1046 reports no conflict.",
+          "check": "git merge-base --is-ancestor origin/main origin/feature/execution-scheduler; gh pr view 1046 --json mergeable. Seen failing: today the state is CONFLICTING; a squash merge also fails it."
+        },
+        {
+          "id": "ac2",
+          "statement": "VERSION and the top changelog entry name 6.3.0.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~VersionContractTests\". Seen failing: set VERSION to 6.1.0 and run."
+        }
+      ]
+    },
+    {
+      "id": "a-record-decisions",
+      "goal": "The rulings of 2026-12-25 are recorded before code is written.",
+      "instructions": "SLICE PR: S1. Work package A5 (truth part) and the record-decisions rule. Apply adr-draft.md: amend ADR-0174 and ADR-0168, update both ADR index lines if needed, and docs/features/execution-scheduler (spec.json scope, outOfScope, rulings; .feature scenarios that change). Mark every ADR-0174 and spec item as built, planned in slice Sx, or deferred. Remove \"at most 2 background tasks\" as a present fact. Owner questions O1 to O4 in task_context have defaults; use the defaults unless answered. ADR-0174 line 5 still says \"Accepted for 6.1.0\"; correct it. Name the replaced paragraphs: Failures, Maintenance, Vacuum handoff, the lane table, CPU limits and the mass-edit consequence. SIMPLER SHAPE: amendments to the two existing ADRs; no new ADR number.",
+      "effort": "medium",
+      "persona": "architect",
+      "model": "opus",
+      "depends_on": [
+        "a1-merge-main"
+      ],
+      "files": [
+        "docs/adr/0174-all-background-work-goes-through-a-two-lane-executor.md",
+        "docs/adr/0168-bank-busy-is-transient-and-an-unchanged-file-is-not-read.md",
+        "docs/adr/README.md",
+        "docs/features/execution-scheduler/spec.json",
+        "docs/features/execution-scheduler/execution-scheduler.feature"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "Each ruling that changes is named with its replacement: D1, D2, D3, D6, and ADR-0168 decision 2.",
+          "check": "A reviewer who is not the author checks each status claim against the code and lists path:line. Seen failing: the present text says digests run on lane 2, and no Watch code uses the executor."
+        },
+        {
+          "id": "ac2",
+          "statement": "The spec has no open hole.",
+          "check": "python3 .ai-badger/skills/create-task-spec/scripts/spec_holes.py docs/features/execution-scheduler/execution-scheduler.feature reports complete and exits 0 (it does today). Seen failing: add one Example with no steps, run, remove it."
+        }
+      ]
+    },
+    {
+      "id": "a2-lag-on-change",
+      "goal": "An idle server writes no lag rows.",
+      "instructions": "SLICE PR: S2. Work package A2. LaneTopic keeps the last recorded lag value (start value 0) and records only a different one. SIMPLER SHAPE: one field in LaneTopic; do not filter in the flusher.",
+      "effort": "low",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "a-record-decisions"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Execution/LaneTopic.cs",
+        "tests/AiRaccoon.Tests/Unit/Execution/LaneTopicTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/IdleServerWritesTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "20 idle turns record 0 lag rows. A late request records exactly one 1 and one 0.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~LaneTopicTests\"; new tests LaneTopic_TwentyIdleTurns_RecordNoLag and LaneTopic_OneLateRequest_RecordsOne1AndOne0. Seen failing: today each turn records a row."
+        },
+        {
+          "id": "ac2",
+          "statement": "10 idle minutes of fake time leave only runtime samples in the bank.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~IdleServerWritesTests\". Seen failing: run before the LaneTopic change; lag rows appear."
+        }
+      ]
+    },
+    {
+      "id": "a-lane-order",
+      "goal": "Lane 1 visits migration first. Lane 2 visits log flush and metrics flush first.",
+      "instructions": "SLICE PR: S2. Order part of A5 and A3. Reorder the two lists in RegisterExecutor only. SIMPLER SHAPE: a reorder; no priority concept.",
+      "effort": "low",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "a-record-decisions"
+      ],
+      "files": [
+        "src/AiRaccoon/Setup/AppRegistrations.cs",
+        "tests/AiRaccoon.Tests/Unit/Execution/LaneCompositionTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "The composed order is migration, embed drain; log flush, metrics flush, check, job, sweep, extraction.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~LaneCompositionTests\". Seen failing: change the expected order first; the present order fails."
+        },
+        {
+          "id": "ac2",
+          "statement": "With a flush and a long job both queued, the flush runs first.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~LaneCompositionTests\"; new test LaneTwo_FlushAndLongJobQueued_FlushRunsFirst uses the composed topics and a job on a barrier. Seen failing: with the old order the flush waits for the barrier."
+        }
+      ]
+    },
+    {
+      "id": "a4-failure-delay",
+      "goal": "A failing job waits 15 s, then twice as long each time, up to 1 h. A finished job is always stamped.",
+      "instructions": "SLICE PR: S2. Work package A4. (1) LaneTopic takes the attempt limit as a parameter; maintenance.job and model.migration pass 1. (2) A small in-memory JobRetryDelays singleton holds a not-before time for each job; the runner checks it in FindDueAsync and AskForWorkAsync. Limit: 1 h for jobs, 5 min for the migration. (3) Success and restart clear it. A new user request clears it: SqliteRepairStore and StartModelMigrationAsync call Clear; register the singleton where the CLI graph can also resolve it. (4) Write the ledger stamp with BusyRetry and CancellationToken.None. TRAP: with an attempt limit of 1, the present LaneTopic.Retry marks an equal request that was queued during the failing turn as used up and discards it. A migration request from a user would be lost until the next check. With limit 1, let that request run. A normal failure must also not log \"dropped\" (event 542, Error) each time; the runner already warns. CHANGES A RULING: owner ruling 8 \"drop after 3 failures\" no longer applies to jobs and migration (D6, accepted). SIMPLER SHAPE: the 15 s check is the timer; add no new timer.",
+      "effort": "medium",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "a2-lag-on-change",
+        "a-lane-order"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Execution/LaneTopic.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/MaintenanceJobRunner.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/MaintenanceTurns.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/JobRetryDelays.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/SqliteRepairStore.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/Memory/SqliteMemoryStore.ModelMigration.cs",
+        "src/AiRaccoon/Setup/AppRegistrations.cs",
+        "tests/AiRaccoon.Tests/Unit/Execution/LaneTopicTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/MaintenanceJobRunnerTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/MaintenanceTurnsTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "A job that always fails runs at 0, 15, 45, 105, 225, 465, 945 and 1905 s: 8 runs in the first hour. The delay then stays at 1 h. For a migration it stays at 5 min.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~MaintenanceTurnsTests\"; new tests AJobThatAlwaysFails_RunsAtTheDoubledTimes and AFailingMigration_WaitsAtMost5Minutes with fake time. Seen failing: a job that never runs again also fails this test; today 3 runs in each 15 s, 720 in 1 h."
+        },
+        {
+          "id": "ac2",
+          "statement": "A new repair or migration request starts at the next check although a delay is active.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~MaintenanceTurnsTests\"; new test ANewUserRequest_ClearsTheDelay. Seen failing: remove the Clear call."
+        },
+        {
+          "id": "ac3",
+          "statement": "One busy error, or a cancelled token, on the stamp: the job body runs once and the stamp exists.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~MaintenanceJobRunnerTests\"; new test ABusyStamp_DoesNotRepeatTheJob. Seen failing: today the stamp is outside the try and the body runs again."
+        },
+        {
+          "id": "ac4",
+          "statement": "With attempt limit 1, a request that arrives during the failing turn still runs.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~LaneTopicTests\"; new test ARequestDuringAFailingTurn_StillRuns_WithOneAttempt. Seen failing: pass only the limit and keep the present Retry code."
+        }
+      ]
+    },
+    {
+      "id": "a3-defer-closers",
+      "goal": "A job that needs lane 1 closed does not wait for a migration; it is deferred.",
+      "instructions": "SLICE PR: S2. Work package A3 (a) to (d). LaneAdmission decides under its own lock: a migration turn marks itself long before RunJobAsync, after HasWorkAsync, because that call can open the migration. A closer that meets a long turn, or is already waiting when the mark is set, gets \"deferred\" and the lane reopens. Deferred means no ledger stamp, no failure count, no delay from a4 and no metric row; the next 15 s check queues the job again. Close before the job opens its connection. RunClosedAsync must return whether it ran; a deferred job turn has no outcome, so handle that before outcome!.Error is read. Only MaintenanceJobTurn closes the lane, through one job property (for example NeedsEmbeddingLaneClosed) that replaces RewritesEntries and the LaneAdmission constructor arguments of VacuumJob and Vec0ReclaimJob. CHANGES A RULING: ADR-0174 \"an active turn finishes first\" (D3, accepted). The mark belongs to one turn: ExitTurn clears it, also after a failure or a cancellation. ModelMigrationTurn receives LaneAdmission for this. SIMPLER SHAPE: a database check before closing is simpler but it races. Slicing the migration comes later (c2).",
+      "effort": "high",
+      "persona": "dotnet-engineer",
+      "model": "opus",
+      "depends_on": [
+        "a4-failure-delay"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Execution/LaneAdmission.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/MaintenanceTurns.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/MaintenanceJobs.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/IMaintenanceJob.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/MaintenanceJobRunner.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/ChunkIndexRepairJob.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/ChunkBoundaryRepairJob.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/ProjectIdsRepairJob.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/NoteChunkOrderRepairJob.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/ReingestRepairJob.cs",
+        "src/AiRaccoon/Setup/AppRegistrations.cs",
+        "tests/AiRaccoon.Tests/Unit/Execution/LaneAdmissionTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/VacuumHandoffTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/MaintenanceTurnsTests.cs",
+        "tests/AiRaccoon.Tests/Unit/Maintenance/MaintenanceJobShapeTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "With a migration held on a barrier and VACUUM due: a flush and a check run, admission is open, and VACUUM has no stamp, failure or metric row.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~MaintenanceTurnsTests\"; new test AMigrationInProgress_DefersVacuum_AndFlushesContinue. Seen failing: today the closer waits and lane 2 stops."
+        },
+        {
+          "id": "ac2",
+          "statement": "The same result when the migration turn marks itself while the closer already waits.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~LaneAdmissionTests\"; new test AWaitingCloser_IsDeferred_WhenTheTurnBecomesLong. Seen failing: check the mark only at entry; the test times out."
+        },
+        {
+          "id": "ac3",
+          "statement": "A normal embed turn still finishes before VACUUM, and the lane reopens after success, failure and cancellation.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~VacuumHandoffTests\". Seen failing: remove the close in the turn; the no-overlap assertion fails."
+        },
+        {
+          "id": "ac4",
+          "statement": "All jobs that rewrite entries, and both vacuum jobs, still close the lane.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~MaintenanceJobShapeTests|FullyQualifiedName~MaintenanceTurnsTests\"; new test asserts the exact set of closing jobs. Seen failing: clear the property on one job."
+        },
+        {
+          "id": "ac5",
+          "statement": "After a failed or cancelled migration turn, the next closer runs.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~LaneAdmissionTests\"; new test AFailedLongTurn_ClearsItsMark. Seen failing: do not clear the mark in ExitTurn."
+        }
+      ]
+    },
+    {
+      "id": "a3-migration-start",
+      "goal": "A migration starts at once, and no memory drain runs while it is open.",
+      "instructions": "SLICE PR: S2. Work package A3 (e) and (f). StartModelMigrationAsync queues ModelMigrationRequest after the commit. The CLI graph also builds this store, so register the migration pump beside the embed pump (RegisterFileIngestionServices), not only in RegisterExecutor. EntryEmbedder.EmbedPendingBatchAsync returns an empty batch while a migration is open; code drains continue. Guard a drain that already runs: MarkEmbedded gets the condition that the stored engine is still the engine that made the vector, as MarkCodeEmbedded has. IncrementEmbedAttempts from such a batch needs the same guard. Every caller must pass the engine that it read before the model call: the drain, EmbedIfConfiguredAsync and the migration. SIMPLER SHAPE: an EXISTS check at the start of the batch; no new lane state.",
+      "effort": "medium",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "a3-defer-closers"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Sqlite/Memory/SqliteMemoryStore.ModelMigration.cs",
+        "src/AiRaccoon.Infrastructure/Embedding/EntryEmbedder.cs",
+        "src/AiRaccoon/Setup/AppRegistrations.cs",
+        "tests/AiRaccoon.Tests/Integration/Embedding/ModelMigrationOutboxTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Embedding/NonDefaultDimensionMigrationTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Embedding/EmbedDrainTaskTests.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/MemorySql.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "A migration starts while lane 2 is blocked.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~ModelMigrationOutboxTests\"; new test ACommittedMigration_StartsWithoutALane2Turn. Seen failing: today only the lane 2 check queues it."
+        },
+        {
+          "id": "ac2",
+          "statement": "A migration to another vector size with a queued drain ends with embed_attempts = 0 and a vector for every row.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~NonDefaultDimensionMigrationTests\"; new test AQueuedDrain_DoesNotChargeAttemptsDuringAMigration. Seen failing: run the drain first without the check. If it stays green, record that vec0 accepts the write; the synthesis marks this as not measured."
+        },
+        {
+          "id": "ac3",
+          "statement": "The CLI graph resolves the store.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~LaneCompositionTests|FullyQualifiedName~MaintenanceDependenciesSmokeTests|FullyQualifiedName~CliCommandsDoNotOpenTheBankTests\". Seen failing: register the pump only in RegisterExecutor."
+        },
+        {
+          "id": "ac4",
+          "statement": "A drain that stops after its model call while a migration to another engine commits leaves no old vector and charges no attempt.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~ModelMigrationOutboxTests\"; new test ARunningDrain_CannotWriteAnOldEngineVector. Seen failing: remove the guard."
+        }
+      ]
+    },
+    {
+      "id": "a-close-docs",
+      "goal": "Every document matches the code at the end of phase A. This is a clean merge point for #1046.",
+      "instructions": "SLICE PR: S2. Rest of A5. Correct the lag and retry lines in the changelog. Make the VACUUM help text in CliCommandTree use the default constant, as embed-rows-per-run does (it says \"default 7\" days; the code uses 4 h). Update the reference docs. Draft the title and text of #1046 for the coordinator: no CPU claim, no digest bound claim. The merge kept a separate 6.1.0 changelog entry, but 6.1.0 was never published (NuGet has 6.0.7, then 6.2.0). Move its lines that are still true into the 6.3.0 entry, remove the 6.1.0 file and its README line. Update the ADR status table for S2. SIMPLER SHAPE: derive the help text from the constant, so b6 needs no second edit.",
+      "effort": "low",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "a3-migration-start"
+      ],
+      "files": [
+        "docs/changelog/6.3.0-one-executor-runs-background-work.md",
+        "src/AiRaccoon/Setup/Cli/CliCommandTree.cs",
+        "docs/reference/cli-reference.md",
+        "docs/reference/agent-memory-server.md",
+        "docs/explanation/architecture.md",
+        "tests/AiRaccoon.Tests/Unit/Maintenance/BankMaintenanceConfigKeysTests.cs",
+        "docs/reference/logging-event-ids.md",
+        "docs/adr/0174-all-background-work-goes-through-a-two-lane-executor.md",
+        "docs/features/execution-scheduler/spec.json",
+        "docs/changelog/README.md",
+        "docs/changelog/6.1.0-one-scheduler-runs-background-tasks.md"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "The help text shows the default that the code uses.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~BankMaintenanceConfigKeysTests\"; new test VacuumIntervalHelp_NamesTheDefault. Seen failing: the present help says 7 days."
+        },
+        {
+          "id": "ac2",
+          "statement": "No document claims an unbuilt part. The tests of S2 were reviewed by somebody other than the author.",
+          "check": "code-reviewer lists each claim with path:line and runs review-tests on the S2 diff; no open finding. Seen failing: the present changelog says \"dropped after 3 attempts\". Evidence: a table with one row for each criterion of the slice: mutation, test, red output, green output. An empty or partial table fails the criterion."
+        }
+      ]
+    },
+    {
+      "id": "b1-key-check-once",
+      "goal": "The key check derives its key once per process for each bank, key and sidecar state.",
+      "instructions": "SLICE PR: S3. Work package B1. Still call sidecar.Read() on each open, because it checks permissions and content. Skip only Verifies (PBKDF2) when the same key and the same record were verified before. Hold no plain key: use a platform SHA-256 of the key, or keep the reference that the factory already has. The cache lives in the factory. SIMPLER SHAPE: compare the record that was read; no file watcher and no time stamp.",
+      "effort": "medium",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "a-record-decisions"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Sqlite/SqliteConnectionFactory.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/Encryption/KeyCheckSidecar.cs",
+        "tests/AiRaccoon.Tests/Integration/Storage/SqliteConnectionFactoryEncryptionTests.cs",
+        "tests/AiRaccoon.Tests/Unit/Encryption/KeyCheckSidecarTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "100 opens make one PBKDF2 run, also when they are concurrent after the first open.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~SqliteConnectionFactoryEncryptionTests\"; new test AHundredOpens_VerifyTheKeyOnce with a counting seam. Seen failing: today the count is 100."
+        },
+        {
+          "id": "ac2",
+          "statement": "A rekey rewrites the sidecar. A changed sidecar is verified again. A readable-by-others sidecar still gives the warning on each open.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~SqliteConnectionFactoryEncryptionTests|FullyQualifiedName~KeyCheckSidecarTests\". Seen failing: cache by path only; the rekey test fails."
+        }
+      ]
+    },
+    {
+      "id": "b2-one-insert-transaction",
+      "goal": "The chunks of one file are inserted in transactions of at most 200 rows, after chunking.",
+      "instructions": "SLICE PR: S3. Work package B2, for memory files and code files. Split InsertChunksCoreAsync into prepare (chunk size, chunker) and write. Write in InWriteTransactionAsync blocks of at most 200 rows; put the citing-row positions in the last block. The shared project now chunks inside its transaction: move chunking out, but keep ONE transaction for the whole file there, because an ownership conflict must roll back everything. SIMPLER SHAPE: use the existing WriteTransaction helper. Rejected: wrap the present method as it is, because it chunks under the write lock. Do not edit the changelog; put the line in the PR text (b6-vacuum-gate adds it).",
+      "effort": "medium",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "a-record-decisions"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Ingestion/FileIngestor.cs",
+        "src/AiRaccoon.Infrastructure/Ingestion/CodeIngestor.cs",
+        "tests/AiRaccoon.Tests/Integration/Ingestion/FileInsertTransactionTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Storage/CodeIngestorTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "A 50-chunk file makes 1 insert commit, memory and code. A 450-chunk file makes 3.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~FileInsertTransactionTests\" with a commit counter. Seen failing: today one commit for each inserted chunk."
+        },
+        {
+          "id": "ac2",
+          "statement": "No chunker runs under the write lock, also for the shared project.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~FileInsertTransactionTests\"; a chunker waits on a barrier while another connection writes. Seen failing: the shared-project case is red today."
+        },
+        {
+          "id": "ac3",
+          "statement": "A shared ownership conflict on a late chunk leaves no row of that file.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~FileInsertTransactionTests\". Seen failing: use 200-row blocks for the shared project."
+        },
+        {
+          "id": "ac4",
+          "statement": "The tests of S3 were reviewed by somebody other than the author.",
+          "check": "test-engineer or code-reviewer runs review-tests on the S3 diff; no open finding. Seen failing: apply one mutation for each AC above; each must turn a test red. Evidence: a table with one row for each criterion of the slice: mutation, test, red output, green output. An empty or partial table fails the criterion."
+        }
+      ]
+    },
+    {
+      "id": "b4-digest-limit",
+      "goal": "At most 4 digests run in the process, and a quiet edit does not wait for a flood.",
+      "instructions": "SLICE PR: S4. Work package B4, limit part. WatchScheduler gets one process-wide limit D = 4. The launch loop must not wait on one project gate while another project is ready. TickOnceAsync takes a bounded number of due paths (start with 64) in rotation over watches and leaves the rest pending. When due paths remain, start the next tick at once; a 1 s wait would limit throughput to one batch each second. The effective limit is min(project setting, D); say so in the docs. Expose HasPendingDigests for b6. CHANGES A RULING: ADR-0174 puts digests on lane 2 and rejects a digest limit (D1, accepted). HasPendingDigests counts queued events, pending paths and running digests, or VACUUM can start in the middle of a flood. SIMPLER SHAPE: D is a constant. The benchmark builds its arms with D = 2, 4, 8, so no new setting is needed.",
+      "effort": "high",
+      "persona": "dotnet-engineer",
+      "model": "opus",
+      "depends_on": [
+        "b1-key-check-once",
+        "b2-one-insert-transaction"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Watch/WatchScheduler.cs",
+        "src/AiRaccoon.Infrastructure/Watch/WatchPipeline.cs",
+        "tests/AiRaccoon.Tests/Unit/Watch/WatchSchedulerTests.cs",
+        "tests/AiRaccoon.Tests/Unit/Watch/WatchPipelineTests.cs",
+        "tests/AiRaccoon.Tests/Unit/Execution/BackgroundWorkGateTests.cs",
+        "docs/how-to/configure-ai-raccoon-server.md"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "8 projects with blocking fakes: the maximum is 4.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WatchSchedulerTests\"; new test EightProjects_RunAtMostFourDigests. Seen failing: today the maximum is 32."
+        },
+        {
+          "id": "ac2",
+          "statement": "A project whose gate is full does not block a different project.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WatchSchedulerTests\"; new test AFullProject_DoesNotHoldBackAnother. Seen failing: today the loop awaits gates in list order."
+        },
+        {
+          "id": "ac3",
+          "statement": "4,000 files in A, then 1 in B: B starts within two batches, and all 4,001 are digested without a 1 s wait between batches.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WatchPipelineTests\"; new test AQuietEdit_StartsWithinTwoBatchesOfAFlood. Seen failing: today the tick takes all 4,000 first."
+        }
+      ]
+    },
+    {
+      "id": "b4-busy-requeue",
+      "goal": "A busy bank or a rename never loses a digest.",
+      "instructions": "SLICE PR: S4. Work package B4, busy and rename part. A busy digest makes one attempt, releases its slot and goes back to pending with a not-before time: 1, 2, 4 ... 60 s for each path. It counts as no failure. Requeue must not replace a newer pending event. When an event is folded, a rename becomes two marks, old path and new path; the digest decides from the disk. Exception: a rename that changes only letter case keeps its event and its old spelling, also after a merge. CHANGES A RULING: ADR-0168 decision 2 (three attempts, no requeue). Do not edit the changelog; b6-vacuum-gate adds the lines of S3 to S5. SIMPLER SHAPE: use the present Requeue method; no shared admission with VACUUM, because it would stop digests during every repair.",
+      "effort": "high",
+      "persona": "dotnet-engineer",
+      "model": "opus",
+      "depends_on": [
+        "b4-digest-limit"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Watch/WatchPipeline.cs",
+        "src/AiRaccoon.Infrastructure/Watch/WatchDigestExecutor.cs",
+        "tests/AiRaccoon.Tests/Unit/Watch/WatchPipelineBusyRetryTests.cs",
+        "tests/AiRaccoon.Tests/Unit/Watch/WatchDigestExecutorTests.cs",
+        "tests/AiRaccoon.Tests/Integration/WatchDigestConcurrencyTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "The write lock is held for longer than three attempts: the file is then indexed without a scan, and the watch has no failure.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WatchPipelineBusyRetryTests|FullyQualifiedName~WatchDigestConcurrencyTests\"; new test ALongLock_IsRequeued_AndTheFileIsIndexed. Seen failing: today the event is dropped after three attempts."
+        },
+        {
+          "id": "ac2",
+          "statement": "Rename a to b, then edit b in the same tick: a has no rows, b has the new text. Both digest orders pass. A directory rename passes.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WatchPipelineTests|FullyQualifiedName~WatchDigestConcurrencyTests\"; new test ARenameThenAnEdit_StillRemovesTheOldPath. Seen failing: today _pending keeps only the last event."
+        },
+        {
+          "id": "ac3",
+          "statement": "foo.md to Foo.md leaves only the new spelling.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WatchDigestExecutorTests\" on the macOS and Windows CI jobs. Seen failing: split this rename too; the old rows stay."
+        },
+        {
+          "id": "ac4",
+          "statement": "The tests of S4 were reviewed by somebody other than the author.",
+          "check": "review-tests on the S4 diff; no open finding. Seen failing: apply one mutation for each AC of S4. Evidence: a table with one row for each criterion of the slice: mutation, test, red output, green output. An empty or partial table fails the criterion."
+        }
+      ]
+    },
+    {
+      "id": "b4-one-scan",
+      "goal": "At most one folder scan runs in the process.",
+      "instructions": "SLICE PR: S4. Work package B4, scan slot. WatchScanGuard waits for one process-wide slot before it calls the scan. A queued scan counts as running, so a second request joins it. Cancel must work while the scan waits. SIMPLER SHAPE: one SemaphoreSlim in the guard. Rejected: scan slices on lane 2.",
+      "effort": "low",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "a-record-decisions"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Watch/WatchScanGuard.cs",
+        "tests/AiRaccoon.Tests/Unit/Watch/WatchScanGuardTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "5 watches ask for a scan: the maximum is 1, and all 5 finish.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WatchScanGuardTests\"; new test FiveWatches_ScanOneAtATime. Seen failing: today the maximum is 5."
+        },
+        {
+          "id": "ac2",
+          "statement": "A waiting scan that is cancelled never starts, and the next one gets the slot. A failed scan releases the slot.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WatchScanGuardTests\". Seen failing: remove the release in the failure path."
+        },
+        {
+          "id": "ac3",
+          "statement": "Cancel of the running scan releases the slot.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WatchScanGuardTests\". Seen failing: release only after success."
+        }
+      ]
+    },
+    {
+      "id": "b3-drain-select",
+      "goal": "The drain reads its index and takes projects in turn.",
+      "instructions": "SLICE PR: S5. Work package B3. Pin SelectAllPendingForEmbed and SelectAllPendingCodeForEmbed with INDEXED BY and ORDER BY project_id, id. The normal drain keeps the last project_id in memory and starts after it; when the batch is not full, a second query wraps to the start, so a short batch still means \"nothing left\" and the Selected >= rowsPerRun rule stays correct. entries.project_id can be NULL: include those rows. The migration loop is pinned but does not rotate. SIMPLER SHAPE: a pin with ORDER BY id is simpler, but it sorts the whole backlog (37 ms in the synthesis probe).",
+      "effort": "medium",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "a3-migration-start"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Sqlite/MemorySql.cs",
+        "src/AiRaccoon.Infrastructure/Embedding/EntryEmbedder.cs",
+        "src/AiRaccoon.Infrastructure/Embedding/CodeEmbedder.cs",
+        "tests/AiRaccoon.Tests/Integration/Storage/PendingPollPlanTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Embedding/EmbedDrainContinuousTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "With planner statistics the plan of both SELECTs has no SCAN and no temporary B-tree.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~PendingPollPlanTests\". Seen failing: the present SQL scans when statistics exist."
+        },
+        {
+          "id": "ac2",
+          "statement": "Project 1 is refilled after each turn: project 2 and rows with a NULL project still drain.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~EmbedDrainContinuousTests\"; new test ARefilledProject_DoesNotStarveOthers. Seen failing: pin without rotation."
+        },
+        {
+          "id": "ac3",
+          "statement": "130 rows over 3 projects drain without a wait for the 15 s check.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~EmbedDrainContinuousTests\". Seen failing: select one project only and keep the continuation rule."
+        }
+      ]
+    },
+    {
+      "id": "b5-one-project-per-turn",
+      "goal": "A sweep turn and an extraction turn handle one project each.",
+      "instructions": "SLICE PR: S5. Work package B5. The task keeps the pass state (project list, position, totals and, for extraction, the shared index) in memory, handles one project and queues the same request again. Keep the cursor out of the request: the pump has capacity 1 and coalesces equal requests. Reuse the shared index for the pass, as today; do not read it for each project. The pass log line appears once at the end. PARTLY REPLACES an ADR-0174 item: 128-row sweep pages and the bounded extraction read stay unbuilt (O1). SIMPLER SHAPE: one project per turn, not row pages.",
+      "effort": "medium",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "a-close-docs"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Degradation/SweepTask.cs",
+        "src/AiRaccoon.Infrastructure/Extraction/ExtractionTask.cs",
+        "tests/AiRaccoon.Tests/Integration/Sweep/SweepTaskTests.cs",
+        "tests/AiRaccoon.Tests/Unit/Extraction/ExtractionTaskTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "3 projects and a flush queued during the first: the flush runs before the second project. All 3 are handled.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~SweepTaskTests|FullyQualifiedName~ExtractionTaskTests\"; new tests named AFlush_WaitsForAtMostOneProject. Seen failing: today one turn handles all projects."
+        },
+        {
+          "id": "ac2",
+          "statement": "A failure in project 1 does not stop project 2, and an extraction pass reads the shared index once.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~SweepTaskTests|FullyQualifiedName~ExtractionTaskTests\". Seen failing: read the index in each turn; the count is 3."
+        }
+      ]
+    },
+    {
+      "id": "b6-vacuum-gate",
+      "goal": "VACUUM is checked every hour and runs only when enough pages are free.",
+      "instructions": "SLICE PR: S5. Work package B6 with the owner ruling of 2026-12-25. DefaultVacuumInterval becomes 1 h. VACUUM is due when ALL are true: the interval since the last real VACUUM is over (ledger); one hour is over since the last check (memory); free pages are at least 10 % AND at least 64 MB; and there is no backlog, or a backlog has deferred it for 24 h. The 24 h rule ends only the backlog condition, never the free-page condition. Backlog = HasPendingDigests, or a pending row of a corpus that has an engine; without an engine rows are pending for ever. Decide this in the due-check through a new IMaintenanceJob member with a default of true: IsDue returns true for a job with no ledger row, so HasWorkAsync alone cannot stop the first run. A declined check writes no stamp. Vec0ReclaimJob is not gated. An explicit vacuum-interval-days changes only the cadence (O2). Statistics: a new StatisticsJob (24 h interval, ledger) refreshes statistics, because a compact bank would otherwise never get them. PRAGMA optimize can decide to do nothing on a table that has no statistics: use the mask that includes tables without statistics (read the SQLite docs), or ANALYZE with an analysis_limit. The time of the last check and the start of the 24 h deferral are in memory; a restart begins them again. That is accepted: a server without clients stops, and its next start checks at once. This step also adds the changelog lines of S3 to S5. HasPendingDigests comes from the watch services; the job must also resolve in a graph without them. Update the ADR status table for S3 to S5. SIMPLER SHAPE: no new setting with a smaller unit; only the default changes.",
+      "effort": "high",
+      "persona": "dotnet-engineer",
+      "model": "opus",
+      "depends_on": [
+        "b4-busy-requeue",
+        "a-close-docs"
+      ],
+      "files": [
+        "src/AiRaccoon.Core/Memory/BankMaintenanceConfigKeys.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/IMaintenanceJob.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/MaintenanceJobs.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/MaintenanceJobRunner.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/StatisticsJob.cs",
+        "src/AiRaccoon/Setup/AppRegistrations.cs",
+        "src/AiRaccoon/Setup/Cli/Commands/MaintenanceCommands.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/VacuumJobTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/MaintenanceJobRunnerTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Setup/ConfigCommandsMaintenanceTests.cs",
+        "docs/reference/cli-reference.md",
+        "docs/reference/agent-memory-server.md",
+        "docs/adr/0010-bank-maintenance.md",
+        "docs/changelog/6.3.0-one-executor-runs-background-work.md",
+        "docs/reference/logging-event-ids.md",
+        "docs/adr/0174-all-background-work-goes-through-a-two-lane-executor.md",
+        "docs/features/execution-scheduler/spec.json"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "A compact bank, also a new bank with an empty ledger, gets no VACUUM and no stamp in 25 h, and admission never closes.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~VacuumJobTests\"; new test ACompactBank_IsNeverVacuumed with a SQL trace. Seen failing: today the interval alone starts it."
+        },
+        {
+          "id": "ac2",
+          "statement": "20 % and more than 64 MB free: VACUUM runs at the next hourly check. 20 % of a small bank, or 64 MB that is 2 % of the bank: no VACUUM.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~VacuumJobTests\"; theory over a page-count seam, plus one real bank. Seen failing: use OR in the condition."
+        },
+        {
+          "id": "ac3",
+          "statement": "With a backlog and free pages it waits, and runs after 24 h. With no engine, pending rows do not defer it. After 24 h with few free pages it does not run.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~VacuumJobTests\". Seen failing: apply the 24 h rule to both conditions."
+        },
+        {
+          "id": "ac4",
+          "statement": "An idle bank gets at most 1 statistics commit in 24 h.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~IdleServerWritesTests|FullyQualifiedName~VacuumJobTests\". Seen failing: stamp each declined check; 24 commits."
+        },
+        {
+          "id": "ac5",
+          "statement": "The tests of S5 were reviewed by somebody other than the author.",
+          "check": "review-tests on the S5 diff; no open finding. Seen failing: apply one mutation for each AC of S5. Evidence: a table with one row for each criterion of the slice: mutation, test, red output, green output. An empty or partial table fails the criterion."
+        },
+        {
+          "id": "ac6",
+          "statement": "24 h of fake time on a compact bank gives 25 gate checks (one at start), 0 VACUUM and 0 closed-lane periods.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~VacuumJobTests\" with a counter in the page-count seam. Seen failing: remove the in-memory time; about 5,760 checks."
+        },
+        {
+          "id": "ac7",
+          "statement": "A bank with rows and no statistics has rows in sqlite_stat1 after the first StatisticsJob run.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~VacuumJobTests\". Seen failing: use PRAGMA optimize without the mask."
+        }
+      ]
+    },
+    {
+      "id": "c1-drain-figure",
+      "goal": "The drain figure is right after a failed pass and after growth.",
+      "instructions": "SLICE PR: S6. Work package C1, figure part. After a failed pass keep the owed count; after new rows arrive in a busy period count again when the figure reaches 0 but rows remain. Keep \"no COUNT per turn\". SIMPLER SHAPE: a recount only at those two events.",
+      "effort": "low",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "b3-drain-select"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Embedding/EmbedDrainTurn.cs",
+        "tests/AiRaccoon.Tests/Integration/Embedding/EmbedDrainTaskTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "A failed drain with 5 waiting rows reports 5, not 0.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~EmbedDrainTaskTests\"; new test DrainLag_AFailedPass_KeepsTheBacklog. Seen failing: today ReportLag clears the count."
+        },
+        {
+          "id": "ac2",
+          "statement": "Rows added in a busy period are visible, and a run of 10 full batches makes at most 2 COUNT queries.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~EmbedDrainTaskTests\" with a SQL trace. Seen failing: count on each turn."
+        }
+      ]
+    },
+    {
+      "id": "c4-watch-memory",
+      "goal": "A flood cannot grow the watch memory without limit, and a restored older file is found.",
+      "instructions": "SLICE PR: S6. Work package C4. Above 10,000 paths for one watch, drop its paths and mark \"scan needed\"; when its queue is empty, ask for a changed-files scan through an event, as Recovered does. The limit must include the unbounded _events channel. The scan itself can overflow: each round stamps files, so rounds must converge. Scan rule: a different write time or size is due. Add mtime to WatchFileStamp and its SELECT. A row with no mtime keeps the present rule, or every file is read again after the upgrade. Set-aside files keep their rule. SIMPLER SHAPE: drop and rescan; no DirtyFiles or ScanCursor type.",
+      "effort": "high",
+      "persona": "dotnet-engineer",
+      "model": "opus",
+      "depends_on": [
+        "b4-busy-requeue",
+        "b4-one-scan",
+        "b3-drain-select"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Watch/WatchPipeline.cs",
+        "src/AiRaccoon.Infrastructure/Watch/WatchCatchUp.cs",
+        "src/AiRaccoon.Infrastructure/Watch/WatchStore.cs",
+        "src/AiRaccoon.Infrastructure/Watch/WatchHostedService.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/MemorySql.cs",
+        "tests/AiRaccoon.Tests/Unit/Watch/WatchPipelineTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Watch/WatchCatchUpTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "Capacity 10 and 1,000 files: the index equals the disk, and at most 10 paths plus one tick of events are held.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WatchCatchUpTests|FullyQualifiedName~WatchPipelineTests\"; new test AnOverflow_IsRepairedByScans. Seen failing: drop paths without the scan mark."
+        },
+        {
+          "id": "ac2",
+          "statement": "A restored older file with the same size is indexed.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WatchCatchUpTests\"; new test ARestoredOlderFile_IsDue. Seen failing: today IsDue needs a newer time or a different size."
+        },
+        {
+          "id": "ac3",
+          "statement": "A stamp with no mtime and an unchanged file is not due.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WatchCatchUpTests\". Seen failing: treat NULL as different."
+        }
+      ]
+    },
+    {
+      "id": "c5-lane-restart",
+      "goal": "A stopped lane restarts, and failed sweep and extraction turns are reported.",
+      "instructions": "SLICE PR: S6. Work package C5, first part. Executor starts a stopped lane or trigger again after 5 s (TimeProvider). SweepTask and ExtractionTask throw after they log; their topics use an attempt limit of 1, so there is no fast retry and the next interval runs. A continuation in the same pass must still be queued. NEEDS A DECISION (O6): ADR-0174 promises three tries; no fast retry keeps the behaviour of today. SIMPLER SHAPE: a loop in RunPartAsync; no supervisor type.",
+      "effort": "medium",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "b5-one-project-per-turn"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Execution/Executor.cs",
+        "src/AiRaccoon.Infrastructure/Degradation/SweepTask.cs",
+        "src/AiRaccoon.Infrastructure/Extraction/ExtractionTask.cs",
+        "tests/AiRaccoon.Tests/Unit/Execution/ExecutorTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Sweep/SweepTaskTests.cs",
+        "tests/AiRaccoon.Tests/Unit/Extraction/ExtractionTaskTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "A topic whose wait throws once: the next request runs after 5 s, and host stop during the wait ends at once.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~ExecutorTests\"; new test AStoppedLane_StartsAgainAfter5Seconds. Seen failing: today the lane stays stopped."
+        },
+        {
+          "id": "ac2",
+          "statement": "A failed sweep turn and a failed extraction turn reach the topic as failures and run once.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~SweepTaskTests|FullyQualifiedName~ExtractionTaskTests\". Seen failing: today RunAsync swallows the exception."
+        }
+      ]
+    },
+    {
+      "id": "c5-direct-embed-signal",
+      "goal": "Waiting rows start a drain without a wait for lane 2 jobs.",
+      "instructions": "SLICE PR: S6. Work package C5, second part. MaintenanceCheckTurn asks for pending rows (with the fingerprint reconcile and the per-check error isolation of today) and queues EmbedDrainRequest itself. PendingEmbedJob and CodeReindexJob then have no body: delete them and IReportsOutstandingRows. Many listed files only name these types in a doc comment; a cref to a deleted type breaks the build. NEEDS A DECISION (O3): the metrics job.pending-embed.* and job.code-reindex.* stop. It lists logging-event-ids.md as a named exception to the changelog-owner rule, only to remove the deleted types. SIMPLER SHAPE: fewer types than today; keeping both jobs would leave dead code.",
+      "effort": "medium",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "b6-vacuum-gate",
+        "c4-watch-memory",
+        "c1-drain-figure",
+        "c5-lane-restart"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Maintenance/MaintenanceTurns.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/MaintenanceJobRunner.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/PendingEmbedJob.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/CodeReindexJob.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/IReportsOutstandingRows.cs",
+        "src/AiRaccoon/Setup/AppRegistrations.cs",
+        "src/AiRaccoon.Core/Memory/MetricsConfigKeys.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/MaintenanceTurnsTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/PendingEmbedJobTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/CodeReindexJobTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/PendingEmbedMaintenanceDrainTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Metrics/MetricsReportServiceTests.cs",
+        "docs/reference/agent-memory-server.md",
+        "docs/explanation/architecture.md",
+        "docs/reference/logging-event-ids.md",
+        "src/AiRaccoon.Infrastructure/Embedding/CodeEmbedder.cs",
+        "src/AiRaccoon.Infrastructure/Embedding/EntryEmbedder.cs",
+        "src/AiRaccoon.Infrastructure/Embedding/ICodeEmbedder.cs",
+        "src/AiRaccoon.Infrastructure/Embedding/IEntryEmbedder.cs",
+        "src/AiRaccoon.Infrastructure/Ingestion/ReingestRepair.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/ChunkBoundaryRepairJob.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/ProjectIdsRepairJob.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/ReingestRepairJob.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/MemorySql.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/ProjectIdsRepair.cs",
+        "tests/AiRaccoon.Tests/BDD/CodeCorpusFeatureContext.cs",
+        "tests/AiRaccoon.Tests/BDD/CodeCorpusSteps.cs",
+        "tests/AiRaccoon.Tests/Integration/Embedding/ConfigDEndToEndMigrationTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Embedding/EmbedDrainTaskTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/MaintenanceJobRunnerTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Setup/CliBankWriteTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Storage/ChunkBoundaryRepairTests.cs",
+        "tests/AiRaccoon.Tests/Unit/Maintenance/MaintenanceJobShapeTests.cs",
+        "tests/AiRaccoon.Tests/Unit/Maintenance/ProjectIdsRepairDoesNotAutoStartTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "With pending rows and a due job on a barrier, an embed turn runs before the barrier opens, for both corpora.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~MaintenanceTurnsTests\"; new test PendingRows_StartADrain_BehindABlockedJob. Seen failing: today the signal waits behind the job."
+        },
+        {
+          "id": "ac2",
+          "statement": "A changed engine fingerprint is still found, and a failing check of one corpus does not stop the other.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~MaintenanceTurnsTests|FullyQualifiedName~CodeEngineActivationTests\". Seen failing: leave out the reconcile call."
+        }
+      ]
+    },
+    {
+      "id": "c1-work-status",
+      "goal": "The server shows, for each kind of work, what waits, what runs and what failed.",
+      "instructions": "SLICE PR: S6. Work package C1, status part. One in-memory WorkStatus: queued, oldest age, running since, last result, failures, drops, next retry. Sources: LaneTopic, JobRetryDelays, WatchPipeline, WatchScanGuard. Show it on the existing background meter and in the existing maintenance-stats endpoint and CLI list. No bank write and no new endpoint. Deferred VACUUM shows its reason. The status must not depend on a free lane. This step also adds the changelog lines of S6. Update the ADR status table for S6. SIMPLER SHAPE: one record type and one dictionary keyed by topic name; no event stream.",
+      "effort": "medium",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "c5-direct-embed-signal"
+      ],
+      "files": [
+        "src/AiRaccoon.Core/Observability/WorkStatus.cs",
+        "src/AiRaccoon.Infrastructure/Execution/WorkStatusBoard.cs",
+        "src/AiRaccoon.Infrastructure/Execution/LaneTopic.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/JobRetryDelays.cs",
+        "src/AiRaccoon.Infrastructure/Watch/WatchPipeline.cs",
+        "src/AiRaccoon.Infrastructure/Watch/WatchScanGuard.cs",
+        "src/AiRaccoon/Observability/BackgroundTelemetry.cs",
+        "src/AiRaccoon/Settings/MaintenanceStatsEndpoint.cs",
+        "src/AiRaccoon/Settings/MaintenanceStatsProtocol.cs",
+        "src/AiRaccoon/Setup/Cli/Commands/MaintenanceCommands.cs",
+        "src/AiRaccoon/Setup/AppRegistrations.cs",
+        "tests/AiRaccoon.Tests/Integration/Observability/WorkStatusTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Setup/MaintenanceStatsEndpointTests.cs",
+        "docs/reference/agent-memory-server.md",
+        "docs/changelog/6.3.0-one-executor-runs-background-work.md",
+        "docs/reference/logging-event-ids.md",
+        "docs/adr/0174-all-background-work-goes-through-a-two-lane-executor.md",
+        "docs/features/execution-scheduler/spec.json"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "Lane 2 blocked for 10 min of fake time: the endpoint names the blocker, its start and the oldest waiting age.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WorkStatusTests|FullyQualifiedName~MaintenanceStatsEndpointTests\". Seen failing: update the status only after a turn."
+        },
+        {
+          "id": "ac2",
+          "statement": "Digests, scans, failures and the next retry time are shown. Each composed topic has an entry.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~WorkStatusTests\"; the test derives the list from ExecutorLanes. Seen failing: leave one topic out."
+        },
+        {
+          "id": "ac3",
+          "statement": "The status makes no commit in 10 idle minutes.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~IdleServerWritesTests\". Seen failing: record one measurement in the status code."
+        },
+        {
+          "id": "ac4",
+          "statement": "The tests of S6 were reviewed by somebody other than the author.",
+          "check": "review-tests on the S6 diff; no open finding. Seen failing: apply one mutation for each AC of S6. Evidence: a table with one row for each criterion of the slice: mutation, test, red output, green output. An empty or partial table fails the criterion."
+        }
+      ]
+    },
+    {
+      "id": "c2-sliced-migration",
+      "goal": "A migration runs one batch in each turn, so other lane 1 work continues.",
+      "instructions": "SLICE PR: S7. Work package C2. A slice embeds one batch, renews the lease and queues itself again. The re-chunk phase runs once, whole, as a long turn; a settings key that holds the migration start time marks it done. Set the key when the phase ends, and clear it in the finish and open transactions. Do not run the phase in each slice: ChunkBudgetReconciler counts attempts, and groups would become unprovable. Between slices VACUUM and entry repairs STAY deferred: LaneAdmission holds \"migration open\" until the finish or a failure (D3; the choice is O4). Keep the lease across slices or take it again safely; test both processes. The finish must not leave a row pending that a digest added. HIGHEST RISK STEP: it can be left out without harm to the others. SIMPLER SHAPE: leave it out; a3 already removes the stall. Keep it because phase C is in scope.",
+      "effort": "high",
+      "persona": "dotnet-engineer",
+      "model": "opus",
+      "depends_on": [
+        "c1-work-status"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Embedding/EntryEmbedder.cs",
+        "src/AiRaccoon.Infrastructure/Embedding/EmbeddingSettingsKeys.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/ModelMigrationJob.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/MaintenanceTurns.cs",
+        "src/AiRaccoon.Infrastructure/Execution/LaneAdmission.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/MemorySql.cs",
+        "tests/AiRaccoon.Tests/Integration/Embedding/ModelMigrationRechunksAndReembedsTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Embedding/ModelMigrationOutboxTests.cs",
+        "tests/AiRaccoon.Tests/E2E/ModelMigrationCrashRecoveryE2ETests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/MaintenanceTurnsTests.cs",
+        "docs/explanation/model-migration-flow.md"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "A code row embeds before a 3-batch migration ends.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~ModelMigrationOutboxTests\"; new test ACodeRow_EmbedsBetweenMigrationSlices. Seen failing: today one turn drains everything."
+        },
+        {
+          "id": "ac2",
+          "statement": "Stop and start between slices: no row stays pending, the re-chunk phase ran once, and no group is unprovable.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~ModelMigrationRechunksAndReembedsTests|FullyQualifiedName~ModelMigrationCrashRecoveryE2ETests\". Seen failing: do not write the phase key; the phase count is 2."
+        },
+        {
+          "id": "ac3",
+          "statement": "VACUUM and an entry repair that are due between slices run only after the finish. After a failed slice they can run.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~MaintenanceTurnsTests\". Seen failing: mark only the running turn as long."
+        }
+      ]
+    },
+    {
+      "id": "c3-shutdown",
+      "goal": "A shutdown loses no drained row silently.",
+      "instructions": "SLICE PR: S7. Work package C3. (1) A cancelled log flush keeps its drained rows for the last flush. A cancelled metrics flush does the same, or counts the rows. (2) Register BankMaintenanceHostedService before the watch services and the executor. Hosted services stop in reverse order: today the last checkpoint runs first, then the lanes stop, then the watches. This also changes the start order; keep the alias cache where it is needed. The final flush stays after the checkpoint. (3) A job that waits for the lane when stop starts runs no VACUUM. A VACUUM that already runs cannot be stopped; the host deadline limits the wait. This step also adds the changelog lines of S7. (4) When VACUUM has returned and stop then cancels ANALYZE, the job still gets its ledger stamp, or the next start repeats the VACUUM. The startup checkpoint now runs before the watches start; compare the start time in the benchmark (H9). Update the ADR status table for S7. SIMPLER SHAPE: a registration order and a kept remainder; no new service.",
+      "effort": "medium",
+      "persona": "dotnet-engineer",
+      "model": "sonnet",
+      "depends_on": [
+        "c1-work-status"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Logging/LogFlusher.cs",
+        "src/AiRaccoon.Infrastructure/Metrics/MetricsFlusher.cs",
+        "src/AiRaccoon.Infrastructure/Maintenance/MaintenanceJobs.cs",
+        "src/AiRaccoon/Setup/AppRegistrations.cs",
+        "tests/AiRaccoon.Tests/Integration/Logging/LogFlusherTests.cs",
+        "tests/AiRaccoon.Tests/Unit/Metrics/MetricsFlusherTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/BankMaintenanceHostedServiceLifecycleTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/VacuumHandoffTests.cs",
+        "docs/changelog/6.3.0-one-executor-runs-background-work.md",
+        "docs/reference/logging-event-ids.md",
+        "docs/adr/0174-all-background-work-goes-through-a-two-lane-executor.md",
+        "docs/features/execution-scheduler/spec.json",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/VacuumJobTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "Cancel between two chunks: each row is stored once and none is dropped. A row that cannot be stored is counted.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~LogFlusherTests|FullyQualifiedName~MetricsFlusherTests\"; new test ACancelledFlush_LeavesItsRowsForTheLastFlush. Seen failing: today the throw skips the count."
+        },
+        {
+          "id": "ac2",
+          "statement": "At host stop the order is: lanes and watches stop, checkpoint, log flush, metrics flush.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~BankMaintenanceHostedServiceLifecycleTests\". Seen failing: the present registration order."
+        },
+        {
+          "id": "ac3",
+          "statement": "Stop while a VACUUM waits for lane 1: no VACUUM statement in the trace.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~VacuumHandoffTests\". Seen failing: pass CancellationToken.None to the wait."
+        },
+        {
+          "id": "ac4",
+          "statement": "A stop between VACUUM and ANALYZE leaves a stamp.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~VacuumJobTests\"; new test AStopAfterVacuum_KeepsTheStamp. Seen failing: today the cancelled ANALYZE fails the job before the stamp."
+        }
+      ]
+    },
+    {
+      "id": "d1-priority-embedding",
+      "goal": "The waiting chunks of a direct write embed before the backlog.",
+      "instructions": "SLICE PR: S8. Owner ruling 2 of round 2. Add PriorityEmbedRequest with its own topic in lane 1: migration, priority, backlog. The request names its row ids, in groups of at most one batch, and is queued after the commit. Only add_memory and direct ingest receive the topic; watch digests and re-index do not. A refused request falls back to the backlog signal. Rows that are already embedded are skipped, so the first chunk is not embedded twice. While a migration is open the turn embeds nothing; the rows stay pending. Rows that were not selected must not cause a loop. Register the pump beside the embed pump, because the CLI graph builds the store. SIMPLER SHAPE: named rows on the present embedder; no priority column.",
+      "effort": "high",
+      "persona": "dotnet-engineer",
+      "model": "opus",
+      "depends_on": [
+        "c2-sliced-migration",
+        "c3-shutdown"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Embedding/EmbedDrainTurn.cs",
+        "src/AiRaccoon.Infrastructure/Embedding/EntryEmbedder.cs",
+        "src/AiRaccoon.Infrastructure/Embedding/IEntryEmbedder.cs",
+        "src/AiRaccoon.Infrastructure/Embedding/PriorityEmbedRequest.cs",
+        "src/AiRaccoon.Infrastructure/Embedding/PriorityEmbedTurn.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/MemorySql.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/Memory/SqliteMemoryStore.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/Memory/SqliteMemoryStore.Replace.cs",
+        "src/AiRaccoon.Infrastructure/Ingestion/FileIngestor.cs",
+        "src/AiRaccoon/Setup/AppRegistrations.cs",
+        "tests/AiRaccoon.Tests/Unit/Execution/LaneCompositionTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Ingestion/DirectIngestEmbedDeferralTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Embedding/PriorityEmbedTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "With 10,000 waiting rows, a new memory with 5 chunks is complete after at most one more backlog batch, and its first chunk is embedded once.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~PriorityEmbedTests\". Seen failing: queue the backlog request instead."
+        },
+        {
+          "id": "ac2",
+          "statement": "A digest never queues a priority request.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~PriorityEmbedTests|FullyQualifiedName~LaneCompositionTests\"; a constructor test lists the types that receive the topic. Seen failing: inject the topic in WatchDigestExecutor."
+        },
+        {
+          "id": "ac3",
+          "statement": "A full topic, a deleted row and an open migration lose no row: all are embedded later by the backlog.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~PriorityEmbedTests|FullyQualifiedName~DirectIngestEmbedDeferralTests\". Seen failing: remove the fallback signal."
+        }
+      ]
+    },
+    {
+      "id": "d2-sweep-pages",
+      "goal": "A sweep turn examines at most 128 rows and deletes at most 128 rows of one project.",
+      "instructions": "SLICE PR: S8. ADR-0174 \"A turn has a unit limit\". Extend the pass state of b5 with the last examined row id and an upper id for the pass. Read one page of project rows by id with rating and TTL in the same query (today: the whole context, the whole shared context and one metadata read for each row). Check shared protection only for the hashes of the page. Delete by selected row id, with the tombstone in the same transaction. Keep TTL, rating, scope, access mode and dry run. Advance also when a page deletes nothing. The manual cleanup uses the same page method; its waiting comes in d4. SIMPLER SHAPE: one page method in SweepService that both callers use.",
+      "effort": "high",
+      "persona": "dotnet-engineer",
+      "model": "opus",
+      "depends_on": [
+        "d1-priority-embedding"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Degradation/SweepService.cs",
+        "src/AiRaccoon.Infrastructure/Degradation/ISweepService.cs",
+        "src/AiRaccoon.Infrastructure/Degradation/SweepTask.cs",
+        "src/AiRaccoon.Core/Memory/IMemoryStore.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/MemorySql.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/Memory/SqliteMemoryStore.Deletes.cs",
+        "tests/AiRaccoon.Tests/Integration/Sweep/SweepTaskTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Sweep/SweepPageTests.cs",
+        "tests/AiRaccoon.Tests/Unit/Sweep/SweepServiceTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "384 expired rows in 3 projects: no turn examines or deletes more than 128, and every eligible row is gone at the end.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~SweepPageTests\" with a row counter. Seen failing: remove the LIMIT."
+        },
+        {
+          "id": "ac2",
+          "statement": "A first page with only protected rows deletes nothing and the next page still runs. Rows added during the pass wait for the next pass.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~SweepPageTests\". Seen failing: advance only after a deletion."
+        },
+        {
+          "id": "ac3",
+          "statement": "A hash that exists twice, once unselected, loses only the selected row. A tombstone exists for each deleted row.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~SweepPageTests\". Seen failing: delete by hash."
+        },
+        {
+          "id": "ac4",
+          "statement": "The candidates and deleted hashes equal those of the old method on the same bank.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~SweepServiceTests|FullyQualifiedName~SweepPageTests\"; expected values recorded before the change. Seen failing: ignore the TTL."
+        }
+      ]
+    },
+    {
+      "id": "d3-bounded-extraction-read",
+      "goal": "An extraction turn reads at most 1,000 shared rows.",
+      "instructions": "SLICE PR: S8. ADR-0174 slice 6. Read SharedIndex in pages by id, one page in each turn, into the pass state of b5; project turns begin when the index is complete. This limits the time of one turn, not the memory: the scoring needs all shared values. Add a paged store method and keep GetSharedIndexAsync only where a caller still needs it after d4. 1,000 is a starting value. SIMPLER SHAPE: page the present read; do not change the scoring.",
+      "effort": "high",
+      "persona": "dotnet-engineer",
+      "model": "opus",
+      "depends_on": [
+        "d2-sweep-pages"
+      ],
+      "files": [
+        "src/AiRaccoon.Infrastructure/Extraction/ExtractionTask.cs",
+        "src/AiRaccoon.Core/Memory/IMemoryStore.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/MemorySql.cs",
+        "src/AiRaccoon.Infrastructure/Sqlite/Memory/SqliteMemoryStore.cs",
+        "tests/AiRaccoon.Tests/Unit/Extraction/ExtractionTaskTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Extraction/BoundedExtractionTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "2,500 shared rows: three read turns of at most 1,000 rows, and a flush queued during the first runs before the second.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~BoundedExtractionTests\". Seen failing: read all rows in the first turn."
+        },
+        {
+          "id": "ac2",
+          "statement": "The candidates equal those of the unlimited read.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~BoundedExtractionTests|FullyQualifiedName~ExtractionTaskTests\". Seen failing: start the projects after the first page."
+        }
+      ]
+    },
+    {
+      "id": "d4-tool-completion",
+      "goal": "Manual cleanup and sharing run on lane 2, and the caller gets the same result as today.",
+      "instructions": "SLICE PR: S8. ADR-0174 \"Tools that return a result\". MaintenanceTools checks access first, then submits a request and waits outside the lane. Each call has its own id, so two equal calls do not coalesce, and one completion that settles once: result, failure, cancellation, refusal or host stop. Each turn runs one page (d2) or one read or project (d3), then other topics get their turn. When the caller cancels, the next turn stops and committed deletions stay. cloud_sync stays on the request path. Add the topics to the status of c1 and to the composition test. This step also adds the changelog lines of S8 and updates the ADR status table. The synthesis advised against this step because a tool call then waits behind lane 2 work, for example a VACUUM; the owner put it in scope. The benchmark must measure that wait. SIMPLER SHAPE: one completion type for both actions; no general job API.",
+      "effort": "high",
+      "persona": "dotnet-engineer",
+      "model": "opus",
+      "depends_on": [
+        "d3-bounded-extraction-read"
+      ],
+      "files": [
+        "src/AiRaccoon/Tools/MaintenanceTools.cs",
+        "src/AiRaccoon.Infrastructure/Execution/TurnCompletion.cs",
+        "src/AiRaccoon.Infrastructure/Degradation/SweepTask.cs",
+        "src/AiRaccoon.Infrastructure/Extraction/ExtractionTask.cs",
+        "src/AiRaccoon.Core/Memory/ShareExtractService.cs",
+        "src/AiRaccoon.Infrastructure/Promotion/PromotionQueueService.cs",
+        "src/AiRaccoon/Setup/AppRegistrations.cs",
+        "tests/AiRaccoon.Tests/Unit/Mcp/MaintenanceToolsTests.cs",
+        "tests/AiRaccoon.Tests/Unit/Execution/LaneCompositionTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/ToolCompletionTests.cs",
+        "docs/reference/agent-memory-server.md",
+        "docs/changelog/6.3.0-one-executor-runs-background-work.md",
+        "docs/reference/logging-event-ids.md",
+        "docs/adr/0174-all-background-work-goes-through-a-two-lane-executor.md",
+        "docs/features/execution-scheduler/spec.json"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "A cleanup over 3 pages, dry and real, returns all candidates and deleted hashes after the last turn, and a flush runs between pages. A sharing call returns the present result.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~ToolCompletionTests|FullyQualifiedName~MaintenanceToolsTests\". Seen failing: settle after the first page."
+        },
+        {
+          "id": "ac2",
+          "statement": "Refusal, failure, caller cancellation and host stop each end the call; no completion stays open.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~ToolCompletionTests\"; a theory with one case each and a time limit. Seen failing: leave out the settle call in one path."
+        },
+        {
+          "id": "ac3",
+          "statement": "Two equal calls at the same time both get a result. A call without access never reaches the lane.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~ToolCompletionTests|FullyQualifiedName~MaintenanceToolsTests\". Seen failing: remove the call id."
+        },
+        {
+          "id": "ac4",
+          "statement": "The tests of S8 were reviewed by somebody other than the author.",
+          "check": "review-tests on the S8 diff; no open finding. Seen failing: apply one mutation for each AC of S8. Evidence: a table with one row for each criterion of the slice: mutation, test, red output, green output. An empty or partial table fails the criterion."
+        }
+      ]
+    },
+    {
+      "id": "join-integration",
+      "goal": "The whole branch works together and its documents are true.",
+      "instructions": "SLICE PR: Join (last commit of S8). Only cross-step checks. Merge main again if it moved. Update the approved list labels in BackgroundWorkGateTests, the status marks in ADR-0174 and spec.json, and the text of #1046. Hand the final commit to bench-merge-gate. SIMPLER SHAPE: no code is expected here; a defect becomes a new step.",
+      "effort": "medium",
+      "persona": "test-engineer",
+      "model": "opus",
+      "depends_on": [
+        "d4-tool-completion"
+      ],
+      "files": [
+        "docs/adr/0174-all-background-work-goes-through-a-two-lane-executor.md",
+        "docs/features/execution-scheduler/spec.json",
+        "docs/changelog/6.3.0-one-executor-runs-background-work.md",
+        "tests/AiRaccoon.Tests/Unit/Execution/BackgroundWorkGateTests.cs",
+        "tests/AiRaccoon.Tests/Integration/Maintenance/BackgroundWorkTogetherTests.cs"
+      ],
+      "resources": [],
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "Flood in 3 projects, an open migration and VACUUM due at the same time: at most 4 digests, 1 scan and 1 turn for each lane; flushes continue; all files and rows finish; VACUUM runs last.",
+          "check": "dotnet test --project tests/AiRaccoon.Tests --filter \"FullyQualifiedName~BackgroundWorkTogetherTests\". Seen failing: set the digest limit to 32, then remove the deferral; each must turn it red."
+        },
+        {
+          "id": "ac2",
+          "statement": "CI is green for the final commit on all systems, Fast, Slow and bdd.",
+          "check": "gh pr checks 1046. Seen failing: one earlier commit of the branch with a failed required check; link it as evidence."
+        },
+        {
+          "id": "ac3",
+          "statement": "Each ADR and spec status mark names a test or a path that exists.",
+          "check": "code-reviewer, not an author of the slices, lists claim and path:line. Seen failing: the marks still say \"planned\" before this step."
+        }
+      ]
+    },
+    {
+      "id": "bench-merge-gate",
+      "goal": "The benchmark decides whether #1046 may merge to main.",
+      "effort": "high",
+      "persona": "test-engineer",
+      "model": "opus",
+      "depends_on": [
+        "join-integration"
+      ],
+      "files": [],
+      "resources": [
+        "whole-machine"
+      ],
+      "instructions": "SLICE: after S8, no PR. Owner rulings: implement first; #1046 merges only after the benchmark shows no client slowdown. No build or test runs at the same time. Arms: published 6.2.0 from NuGet, and the final head. Core campaign: 5.5 to 6.5 h, 3 runs, a 500 MB to 1 GB bank, other programs at about 60 % CPU. The earlier campaign answer names 6.0.7 and the merge base; the synthesis shows 6.0.7 is not a fair baseline, so tell the owner about the change before the start. Take latency, CPU and I/O from outside the server; reject a run that lost records. Report H1 to H12 where the campaign covers them, plus the wait of a trigger_maintenance call behind a long lane 2 job. If the gate fails, use the merge SHAs of S1, S2 and S4 to find the slice, and D = 2, 4, 8 if digests are the cause. Do not merge: the owner does. SIMPLER SHAPE: two arms decide; the other arms run only after a failure.",
+      "acceptance_criteria": [
+        {
+          "id": "ac1",
+          "statement": "Search and write p95 and p99 of the final head are not worse than 6.2.0 by more than the run spread or 15 %, whichever is larger (H8). No client busy error that 6.2.0 does not have (H7).",
+          "check": "The report shows each run, the median and the spread. Seen failing: add a fixed 25 % delay to one arm in a short trial; the comparison must report a slowdown."
+        },
+        {
+          "id": "ac2",
+          "statement": "The longest flush gap with a migration and VACUUM due is near 30 s (H4), and 10 idle minutes make no more commits than 6.2.0 (H5).",
+          "check": "Row times and commit counts from the bank copy. Seen failing: the S1 build shows the long gap and the idle rows."
+        },
+        {
+          "id": "ac3",
+          "statement": "Start with a 1 GB WAL is at most 1 s slower than 6.2.0 (H9); otherwise a new step moves the startup checkpoint to lane 2.",
+          "check": "Three timed starts for each arm. Seen failing: a trial with a 2 s delay in the start."
+        },
+        {
+          "id": "ac4",
+          "statement": "The owner has the report and a clear yes or no before the merge.",
+          "check": "The report is linked in #1046 and the PR has no merge before it. Seen failing: today #1046 has no such link."
+        }
+      ]
+    }
+  ]
+}

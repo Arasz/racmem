@@ -254,6 +254,8 @@ public sealed partial class EntryEmbedder(
             return;
         }
 
+        // Read before the model call: the write is refused if another engine was committed meanwhile.
+        var engine = await connection.ReadSettingAsync(EmbeddingSettingsKeys.Engine, cancellationToken);
         var settings = await ReadSettingsAsync(connection, cancellationToken);
         var generator = embeddings.CreateGenerator(settings);
         var headingPath = HeadingPathParser.Parse(value);
@@ -270,7 +272,8 @@ public sealed partial class EntryEmbedder(
                 id,
                 embedding = EmbeddingBlob.ToBytes(result[0].Vector),
                 headingPath,
-                structureEmbedding
+                structureEmbedding,
+                engine
             }, cancellationToken));
     }
 
@@ -315,6 +318,13 @@ public sealed partial class EntryEmbedder(
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(await connection.ReadSettingAsync(EmbeddingSettingsKeys.Provider, cancellationToken)))
+        {
+            return default;
+        }
+
+        // An open migration owns the memory rows: its vector tables may not fit this engine yet.
+        if (await connection.QuerySingleOrDefaultAsync<long?>(
+                Def(MemorySql.HasOpenModelMigration, cancellationToken)) > 0)
         {
             return default;
         }
@@ -448,6 +458,7 @@ public sealed partial class EntryEmbedder(
             return 0;
         }
 
+        var engine = await connection.ReadSettingAsync(EmbeddingSettingsKeys.Engine, cancellationToken);
         var settings = await ReadSettingsAsync(connection, cancellationToken);
         var generator = embeddings.CreateGenerator(settings);
         var affected = 0;
@@ -456,12 +467,12 @@ public sealed partial class EntryEmbedder(
             var batch = rows.Skip(offset).Take(BatchSize).ToList();
             try
             {
-                affected += await EmbedBatchAsync(connection, generator, settings, batch, cancellationToken);
+                affected += await EmbedBatchAsync(connection, generator, settings, engine, batch, cancellationToken);
             }
             catch (Exception ex) when (IsRowFailure(ex))
             {
                 Log.BatchFellBackToOneRowAtATime(logger, batch.Count, ex);
-                affected += await EmbedRowByRowAsync(connection, generator, settings, batch, cancellationToken);
+                affected += await EmbedRowByRowAsync(connection, generator, settings, engine, batch, cancellationToken);
             }
         }
 
@@ -474,7 +485,7 @@ public sealed partial class EntryEmbedder(
     ///     is charged, so an outage never abandons a healthy backlog.
     /// </summary>
     private async Task<int> EmbedRowByRowAsync(SqliteConnection connection,
-        IEmbeddingGenerator<string, Embedding<float>> generator, EmbeddingSettings settings,
+        IEmbeddingGenerator<string, Embedding<float>> generator, EmbeddingSettings settings, string? engine,
         IReadOnlyList<EmbedRow> batch, CancellationToken cancellationToken)
     {
         var affected = 0;
@@ -483,7 +494,7 @@ public sealed partial class EntryEmbedder(
         {
             try
             {
-                affected += await EmbedBatchAsync(connection, generator, settings, [row], cancellationToken);
+                affected += await EmbedBatchAsync(connection, generator, settings, engine, [row], cancellationToken);
                 engineAnswers = true;
             }
             catch (Exception ex) when (IsRowFailure(ex))
@@ -497,7 +508,7 @@ public sealed partial class EntryEmbedder(
                     }
                 }
 
-                await CountFailedAttemptAsync(connection, row, ex, cancellationToken);
+                await CountFailedAttemptAsync(connection, row, engine, ex, cancellationToken);
             }
         }
 
@@ -519,11 +530,16 @@ public sealed partial class EntryEmbedder(
         }
     }
 
-    private async Task CountFailedAttemptAsync(SqliteConnection connection, EmbedRow row, Exception error,
-        CancellationToken cancellationToken)
+    private async Task CountFailedAttemptAsync(SqliteConnection connection, EmbedRow row, string? engine,
+        Exception error, CancellationToken cancellationToken)
     {
-        var attempts = await connection.ExecuteScalarAsync<int>(Def(MemorySql.IncrementEmbedAttempts,
-            new { id = row.Id }, cancellationToken));
+        // No row comes back when the engine changed since the call, or the row is gone: nothing is charged.
+        if (await connection.ExecuteScalarAsync<int?>(Def(MemorySql.IncrementEmbedAttempts,
+                new { id = row.Id, engine }, cancellationToken)) is not { } attempts)
+        {
+            return;
+        }
+
         Log.RowEmbedAttemptFailed(logger, row.Id, row.Source, attempts, MaxEmbedAttempts, error);
         if (attempts >= MaxEmbedAttempts)
         {
@@ -540,7 +556,7 @@ public sealed partial class EntryEmbedder(
     ///     outside the write lock.
     /// </summary>
     private async Task<int> EmbedBatchAsync(SqliteConnection connection,
-        IEmbeddingGenerator<string, Embedding<float>> generator, EmbeddingSettings settings,
+        IEmbeddingGenerator<string, Embedding<float>> generator, EmbeddingSettings settings, string? engine,
         IReadOnlyList<EmbedRow> batch, CancellationToken cancellationToken)
     {
         var result = await generator.GenerateAsync(batch.Select(r => embeddings.DocumentText(settings, r.Value)),
@@ -564,7 +580,8 @@ public sealed partial class EntryEmbedder(
                         id = batch[i].Id,
                         embedding = embeddingBlobs[i],
                         headingPath,
-                        structureEmbedding
+                        structureEmbedding,
+                        engine
                     },
                     cancellationToken));
             }

@@ -76,22 +76,35 @@ public sealed class CliCommandRunnerTests : IDisposable
     [RetryFact]
     public async Task UserScope_WritesBankUnderDataRoot()
     {
+        var bank = await SeedEmptyBankAsync(_dataRoot);
+
         var (exit, _, _, config) = await Run(["--data-root", _dataRoot, "encryption", "list"]);
 
         exit.ShouldBe(0);
         config.Options.Scope.ShouldBe(InstallScope.User);
-        File.Exists(Path.Combine(_dataRoot, "memory.db")).ShouldBeTrue();
+        new FileInfo(bank).Length.ShouldBeGreaterThan(0);
     }
 
     [RetryFact]
     public async Task ProjectScope_WritesBankUnderDotAiRaccoon()
     {
+        var bank = await SeedEmptyBankAsync(Path.Combine(_dataRoot, ".ai-raccoon"));
+
         var (exit, _, _, config) = await Run(
             ["--data-root", _dataRoot, "--install-scope", "project", "encryption", "list"]);
 
         exit.ShouldBe(0);
         config.Options.Scope.ShouldBe(InstallScope.Project);
-        File.Exists(Path.Combine(_dataRoot, ".ai-raccoon", "memory.db")).ShouldBeTrue();
+        new FileInfo(bank).Length.ShouldBeGreaterThan(0);
+    }
+
+    /// <summary>An empty bank file: the direct verbs open only a bank that exists, and opening fills it.</summary>
+    private static async Task<string> SeedEmptyBankAsync(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var bank = Path.Combine(directory, "memory.db");
+        await File.WriteAllBytesAsync(bank, [], TestContext.Current.CancellationToken);
+        return bank;
     }
 
     /// <summary>UX-F4: a missing required argument must be reported once — not once from
@@ -132,6 +145,7 @@ public sealed class CliCommandRunnerTests : IDisposable
     [RetryFact]
     public async Task EncryptionShow_ResolvesKeyThroughSidecar()
     {
+        await File.WriteAllBytesAsync(Path.Combine(_dataRoot, "memory.db"), [], TestContext.Current.CancellationToken);
         var (exit, stdout, _, _) = await Run(["--data-root", _dataRoot, "encryption", "list"]);
 
         exit.ShouldBe(0);
@@ -156,9 +170,10 @@ public sealed class CliCommandRunnerTests : IDisposable
     [RetryFact]
     public async Task EncryptionUnset_EnvKeyedBankNoPassphrase_WarnsAndExitsNoEnvPassphrase()
     {
-        // Create the bank first: on a missing bank, unset takes the clean-reset path (exit 0).
+        // Create the bank first: the precondition is a bank that exists and is env-keyed.
         // `encryption show` opens the bank directly (ADR-0075 §5.3 opt-out); a `settings ...` verb
         // no longer would, so it cannot seed this precondition any more.
+        await File.WriteAllBytesAsync(Path.Combine(_dataRoot, "memory.db"), [], TestContext.Current.CancellationToken);
         var (seedExit, _, _, _) = await Run(["--data-root", _dataRoot, "encryption", "list"]);
         seedExit.ShouldBe(0);
 

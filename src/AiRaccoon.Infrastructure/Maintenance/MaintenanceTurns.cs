@@ -77,7 +77,7 @@ public sealed class MaintenanceJobTurn(
 {
     // The runner already warns once per failure with the job's name, so a retry adds only Debug.
     public ILaneTopic CreateTopic() => new LaneTopic<MaintenanceJobRequest>("maintenance.job", pump,
-        RunAsync, TimeSpan.FromMinutes(5), timeProvider, recorder, logger, LogLevel.Debug);
+        RunAsync, TimeSpan.FromMinutes(5), timeProvider, recorder, logger, LogLevel.Debug, maxAttempts: 1);
 
     private async Task RunAsync(MaintenanceJobRequest request, CancellationToken cancellationToken)
     {
@@ -85,7 +85,7 @@ public sealed class MaintenanceJobTurn(
         MaintenanceJobOutcome? outcome = null;
         await telemetry.RunPassCountingFailuresAsync(MaintenanceTelemetry.OperationName, async (pass, token) =>
         {
-            if (job.RewritesEntries)
+            if (job.NeedsEmbeddingLaneClosed)
             {
                 // The embedding lane rechunks the same rows while it finishes a model migration.
                 await admission.RunClosedAsync(async () => outcome = await RunInPassAsync(pass, job, token), token);
@@ -95,10 +95,16 @@ public sealed class MaintenanceJobTurn(
                 outcome = await RunInPassAsync(pass, job, token);
             }
 
-            return outcome!.Error is null ? 0 : 1;
+            return outcome?.Error is null ? 0 : 1;
         }, cancellationToken);
 
-        if (outcome!.Error is { } error)
+        // Deferred behind a long turn: nothing ran, and the next check queues the job again.
+        if (outcome is null)
+        {
+            return;
+        }
+
+        if (outcome.Error is { } error)
         {
             throw new InvalidOperationException($"Maintenance job '{job.Name}' failed: {error}");
         }
@@ -131,13 +137,14 @@ public sealed class ModelMigrationTurn(
     TimeProvider timeProvider,
     IMeasurementRecorder recorder,
     IOperationTelemetry telemetry,
-    ILogger<ModelMigrationTurn> logger) : ILaneTurn
+    ILogger<ModelMigrationTurn> logger,
+    LaneAdmission admission) : ILaneTurn
 {
     private readonly IMaintenanceJob _job = jobs.Single(job => job.Name == ModelMigrationJob.JobName);
 
     public ILaneTopic CreateTopic() => new LaneTopic<ModelMigrationRequest>("model.migration", pump,
         (_, cancellationToken) => RunAsync(cancellationToken), TimeSpan.FromMinutes(5), timeProvider, recorder,
-        logger, LogLevel.Debug);
+        logger, LogLevel.Debug, maxAttempts: 1);
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
@@ -161,7 +168,14 @@ public sealed class ModelMigrationTurn(
     {
         await using var connection = await factory.OpenBankAsync(cancellationToken);
         var asked = await runner.AskForWorkAsync(connection, _job, cancellationToken);
-        var outcome = asked.HasWork ? await runner.RunJobAsync(connection, _job, cancellationToken) : asked.Failure;
+        var outcome = asked.Failure;
+        if (asked.HasWork)
+        {
+            // Before the run, which can take long; a job that closes this lane must not wait for it.
+            admission.MarkLongTurn();
+            outcome = await runner.RunJobAsync(connection, _job, cancellationToken);
+        }
+
         if (outcome is not null)
         {
             pass.NoteWork();
