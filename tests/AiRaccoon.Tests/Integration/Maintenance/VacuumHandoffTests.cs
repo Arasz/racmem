@@ -1,4 +1,8 @@
 using AiRaccoon.Infrastructure.Execution;
+using AiRaccoon.Core.EventPump;
+using AiRaccoon.Tests.TestHelpers;
+using Microsoft.Extensions.Logging.Abstractions;
+using AiRaccoon.Core.Metrics;
 using AiRaccoon.Infrastructure.Maintenance;
 using AiRaccoon.Infrastructure.Sqlite;
 using Dapper;
@@ -34,22 +38,21 @@ public sealed class VacuumHandoffTests : IDisposable
     [RetryFact]
     public async Task Vacuum_ArrivesDuringALane1Turn_WaitsForTheTurn_ThenBlocksNewTurns()
     {
-        await using var connection = await _factory.OpenBankAsync(Ct);
         var topic = new HeldTopic();
         var overlaps = 0;
         var turnDuringStatement = false;
-        TraceStatements(connection, _ =>
+        Action<string> trace = _ =>
         {
             overlaps += topic.Active;
             // A turn asking for admission now must have to wait.
             turnDuringStatement |= !IsClosed();
-        });
+        };
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         topic.Publish();
         var lane = new Lane([topic], _admission).RunAsync(stop.Token);
         await topic.Started(1).WaitAsync(Bound, Ct);
 
-        var vacuum = new VacuumJob(admission: _admission).RunAsync(connection, Ct).AsTask();
+        var vacuum = RunThroughTurnAsync(Traced(new VacuumJob(), trace), Ct);
         topic.Publish();
         vacuum.IsCompleted.ShouldBeFalse("the vacuum waits for the running turn");
 
@@ -66,21 +69,20 @@ public sealed class VacuumHandoffTests : IDisposable
     [RetryFact]
     public async Task ALane1Turn_ArrivesDuringVacuum_StaysQueued_AndRunsAfterRelease()
     {
-        await using var connection = await _factory.OpenBankAsync(Ct);
         var topic = new HeldTopic();
         var inVacuum = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var resume = new ManualResetEventSlim();
         var overlaps = 0;
-        TraceStatements(connection, sql =>
+        Action<string> trace = sql =>
         {
             overlaps += topic.Active;
             if (sql.StartsWith("VACUUM", StringComparison.Ordinal) && inVacuum.TrySetResult())
             {
                 resume.Wait(Bound);
             }
-        });
+        };
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        var vacuum = Task.Run(() => new VacuumJob(admission: _admission).RunAsync(connection, Ct).AsTask(), Ct);
+        var vacuum = Task.Run(() => RunThroughTurnAsync(Traced(new VacuumJob(), trace), Ct), Ct);
         try
         {
             await inVacuum.Task.WaitAsync(Bound, Ct);
@@ -112,24 +114,22 @@ public sealed class VacuumHandoffTests : IDisposable
     [InlineData("cancellation")]
     public async Task Vacuum_ReleasesAdmission_On(string outcome)
     {
-        await using var connection = await _factory.OpenBankAsync(Ct);
-        var job = new VacuumJob(admission: _admission);
         switch (outcome)
         {
             case "success":
-                await job.RunAsync(connection, Ct).AsTask().WaitAsync(Bound, Ct);
+                await RunThroughTurnAsync(new VacuumJob(), Ct).WaitAsync(Bound, Ct);
                 break;
             case "failure":
                 // SQLite refuses VACUUM inside a transaction.
-                await connection.ExecuteAsync("BEGIN IMMEDIATE;");
-                await Should.ThrowAsync<SqliteException>(() =>
-                    job.RunAsync(connection, Ct).AsTask().WaitAsync(Bound, Ct));
+                var failing = Traced(new VacuumJob(), before: connection => connection.ExecuteAsync("BEGIN IMMEDIATE;"));
+                await RunThroughTurnAsync(failing, Ct).WaitAsync(Bound, Ct);
+                failing.Error.ShouldBeOfType<SqliteException>();
                 break;
             default:
                 using (var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct))
                 {
                     await _admission.EnterTurnAsync(Ct).WaitAsync(Bound, Ct);
-                    var vacuum = job.RunAsync(connection, cancel.Token).AsTask();
+                    var vacuum = RunThroughTurnAsync(new VacuumJob(), cancel.Token);
                     vacuum.IsCompleted.ShouldBeFalse();
                     await cancel.CancelAsync();
                     await Should.ThrowAsync<OperationCanceledException>(() => vacuum.WaitAsync(Bound, Ct));
@@ -145,12 +145,11 @@ public sealed class VacuumHandoffTests : IDisposable
     [RetryFact]
     public async Task Vec0Reclaim_UsesTheSameHandoff()
     {
-        await using var connection = await _factory.OpenBankAsync(Ct);
         var closedAt = new List<(string Sql, bool Closed)>();
-        TraceStatements(connection, sql => closedAt.Add((sql, IsClosed())));
         await _admission.EnterTurnAsync(Ct).WaitAsync(Bound, Ct);
 
-        var reclaim = new Vec0ReclaimJob(_admission).RunAsync(connection, Ct).AsTask();
+        var reclaim = RunThroughTurnAsync(
+            Traced(new Vec0ReclaimJob(), sql => closedAt.Add((sql, IsClosed()))), Ct);
         reclaim.IsCompleted.ShouldBeFalse("the reclaim waits for the running turn");
         _admission.ExitTurn();
         await reclaim.WaitAsync(Bound, Ct);
@@ -163,15 +162,77 @@ public sealed class VacuumHandoffTests : IDisposable
     [RetryFact]
     public async Task Vacuum_TakesAdmissionBeforeTheVacuumStatement()
     {
-        await using var connection = await _factory.OpenBankAsync(Ct);
         var closedAt = new List<(string Sql, bool Closed)>();
-        TraceStatements(connection, sql => closedAt.Add((sql, IsClosed())));
 
-        await new VacuumJob(admission: _admission).RunAsync(connection, Ct).AsTask().WaitAsync(Bound, Ct);
+        await RunThroughTurnAsync(Traced(new VacuumJob(), sql => closedAt.Add((sql, IsClosed()))), Ct)
+            .WaitAsync(Bound, Ct);
 
         closedAt.ShouldContain(s => s.Sql.StartsWith("VACUUM", StringComparison.Ordinal) && s.Closed);
         closedAt.ShouldContain(s => s.Sql.StartsWith("ANALYZE", StringComparison.Ordinal) && s.Closed);
         closedAt.ShouldContain(s => s.Sql.Contains("wal_checkpoint(TRUNCATE)") && s.Closed);
+    }
+
+    /// <summary>Runs the job the way the server does: the maintenance job turn decides whether to close.</summary>
+    private async Task RunThroughTurnAsync(IMaintenanceJob job, CancellationToken cancellationToken)
+    {
+        var pump = TestData.NewRequestPump<MaintenanceJobRequest>();
+        pump.TryEnqueue(new MaintenanceJobRequest(job.Name));
+        var runner = new MaintenanceJobRunner(TimeProvider.System, NoOpMeasurementRecorder.Instance,
+            NullLogger<MaintenanceJobRunner>.Instance);
+        var topic = new MaintenanceJobTurn(_factory, runner, [job], pump, TestData.NewEmbedDrainPump(),
+            TimeProvider.System, NoOpMeasurementRecorder.Instance, TestTelemetry.None,
+            NullLogger<MaintenanceJobTurn>.Instance, _admission).CreateTopic();
+        await topic.RunOneAsync(cancellationToken);
+    }
+
+    private static TracedJob Traced(IMaintenanceJob inner, Action<string>? onStatement = null,
+        Func<SqliteConnection, Task>? before = null) => new(inner, onStatement, before);
+
+    /// <summary>The job, with a hook on the connection its turn opens.</summary>
+    private sealed class TracedJob(
+        IMaintenanceJob inner,
+        Action<string>? onStatement,
+        Func<SqliteConnection, Task>? before) : IMaintenanceJob
+    {
+        public Exception? Error { get; private set; }
+
+        public string Name => inner.Name;
+
+        public string DisplayName => inner.DisplayName;
+
+        public TimeSpan? Interval => inner.Interval;
+
+        public bool NeedsEmbeddingLaneClosed => inner.NeedsEmbeddingLaneClosed;
+
+        public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
+        {
+            if (before is not null)
+            {
+                await before(connection);
+            }
+
+            if (onStatement is not null)
+            {
+                TraceStatements(connection, onStatement);
+            }
+
+            try
+            {
+                return await inner.RunAsync(connection, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                Error = ex;
+                throw;
+            }
+            finally
+            {
+                if (onStatement is not null)
+                {
+                    TraceStatements(connection, static _ => { });
+                }
+            }
+        }
     }
 
     private static void TraceStatements(SqliteConnection connection, Action<string> onStatement) =>

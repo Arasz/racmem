@@ -2,7 +2,6 @@ using AiRaccoon.Core.Chunking;
 using AiRaccoon.Core.Ingestion;
 using AiRaccoon.Core.Memory;
 using AiRaccoon.Infrastructure.Embedding;
-using AiRaccoon.Infrastructure.Execution;
 using AiRaccoon.Infrastructure.Ingestion;
 using AiRaccoon.Infrastructure.Logging;
 using AiRaccoon.Infrastructure.Sqlite;
@@ -31,16 +30,14 @@ public static class MaintenanceJobDefaults
 ///     <see cref="BankMaintenanceConfigKeys.DefaultVacuumInterval" />.
 /// </summary>
 public sealed class VacuumJob(
-    Func<SqliteConnection, CancellationToken, Task<TimeSpan?>>? configuredInterval = null,
-    LaneAdmission? admission = null)
+    Func<SqliteConnection, CancellationToken, Task<TimeSpan?>>? configuredInterval = null)
     : IMaintenanceJob
 {
     public const string JobName = "vacuum";
 
     private TimeSpan? _resolved;
 
-    /// <summary>Held closed while the job compacts the bank.</summary>
-    internal LaneAdmission Admission { get; } = admission ?? new LaneAdmission();
+    public bool NeedsEmbeddingLaneClosed => true;
 
     public string Name => JobName;
 
@@ -54,15 +51,12 @@ public sealed class VacuumJob(
         // The trailing semicolons are load-bearing: Dapper infers CommandType.StoredProcedure for a
         // SQL string with no whitespace, so a bare "VACUUM" throws "The CommandType 'StoredProcedure'
         // is not supported" instead of running. Found by a test asserting the job actually ran.
-        await Admission.RunClosedAsync(async () =>
-        {
-            await connection.ExecuteAsync(new CommandDefinition("VACUUM;", cancellationToken: cancellationToken));
-            // VACUUM drops sqlite_stat1, so ANALYZE has to follow it rather than precede it.
-            await connection.ExecuteAsync(new CommandDefinition("ANALYZE;", cancellationToken: cancellationToken));
-            // A busy checkpoint returns a row, not an error; the periodic checkpoint picks it up.
-            await connection.ExecuteAsync(new CommandDefinition("PRAGMA wal_checkpoint(TRUNCATE);",
-                cancellationToken: cancellationToken));
-        }, cancellationToken);
+        await connection.ExecuteAsync(new CommandDefinition("VACUUM;", cancellationToken: cancellationToken));
+        // VACUUM drops sqlite_stat1, so ANALYZE has to follow it rather than precede it.
+        await connection.ExecuteAsync(new CommandDefinition("ANALYZE;", cancellationToken: cancellationToken));
+        // A busy checkpoint returns a row, not an error; the periodic checkpoint picks it up.
+        await connection.ExecuteAsync(new CommandDefinition("PRAGMA wal_checkpoint(TRUNCATE);",
+            cancellationToken: cancellationToken));
         return false;
     }
 
@@ -89,7 +83,7 @@ public sealed class VacuumJob(
 ///     v9 rebuilds both vec0 tables and frees 42 MB on a real bank, and the file does not shrink
 ///     until something vacuums it.
 /// </summary>
-public sealed class Vec0ReclaimJob(LaneAdmission? admission = null) : IMaintenanceJob
+public sealed class Vec0ReclaimJob : IMaintenanceJob
 {
     public const string JobName = "vec0-reclaim";
 
@@ -100,18 +94,14 @@ public sealed class Vec0ReclaimJob(LaneAdmission? admission = null) : IMaintenan
     /// <summary>Once ever. The shape it reclaims is created exactly once, by the v9 migration.</summary>
     public TimeSpan? Interval => null;
 
-    /// <summary>Held closed while the job compacts the bank.</summary>
-    internal LaneAdmission Admission { get; } = admission ?? new LaneAdmission();
+    public bool NeedsEmbeddingLaneClosed => true;
 
     public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        await Admission.RunClosedAsync(async () =>
-        {
-            await connection.ExecuteAsync(new CommandDefinition("VACUUM;", cancellationToken: cancellationToken));
-            await connection.ExecuteAsync(new CommandDefinition("PRAGMA wal_checkpoint(TRUNCATE);",
-                cancellationToken: cancellationToken));
-        }, cancellationToken);
+        await connection.ExecuteAsync(new CommandDefinition("VACUUM;", cancellationToken: cancellationToken));
+        await connection.ExecuteAsync(new CommandDefinition("PRAGMA wal_checkpoint(TRUNCATE);",
+            cancellationToken: cancellationToken));
         return false;
     }
 }
@@ -138,7 +128,7 @@ public sealed class ChunkBackfillJob(
 
     public TimeSpan? Interval => null;
 
-    public bool RewritesEntries => true;
+    public bool NeedsEmbeddingLaneClosed => true;
 
     public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {

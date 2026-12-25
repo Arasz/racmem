@@ -85,7 +85,7 @@ public sealed class MaintenanceJobTurn(
         MaintenanceJobOutcome? outcome = null;
         await telemetry.RunPassCountingFailuresAsync(MaintenanceTelemetry.OperationName, async (pass, token) =>
         {
-            if (job.RewritesEntries)
+            if (job.NeedsEmbeddingLaneClosed)
             {
                 // The embedding lane rechunks the same rows while it finishes a model migration.
                 await admission.RunClosedAsync(async () => outcome = await RunInPassAsync(pass, job, token), token);
@@ -95,10 +95,16 @@ public sealed class MaintenanceJobTurn(
                 outcome = await RunInPassAsync(pass, job, token);
             }
 
-            return outcome!.Error is null ? 0 : 1;
+            return outcome?.Error is null ? 0 : 1;
         }, cancellationToken);
 
-        if (outcome!.Error is { } error)
+        // Deferred behind a long turn: nothing ran, and the next check queues the job again.
+        if (outcome is null)
+        {
+            return;
+        }
+
+        if (outcome.Error is { } error)
         {
             throw new InvalidOperationException($"Maintenance job '{job.Name}' failed: {error}");
         }
@@ -131,7 +137,8 @@ public sealed class ModelMigrationTurn(
     TimeProvider timeProvider,
     IMeasurementRecorder recorder,
     IOperationTelemetry telemetry,
-    ILogger<ModelMigrationTurn> logger) : ILaneTurn
+    ILogger<ModelMigrationTurn> logger,
+    LaneAdmission admission) : ILaneTurn
 {
     private readonly IMaintenanceJob _job = jobs.Single(job => job.Name == ModelMigrationJob.JobName);
 
@@ -161,7 +168,14 @@ public sealed class ModelMigrationTurn(
     {
         await using var connection = await factory.OpenBankAsync(cancellationToken);
         var asked = await runner.AskForWorkAsync(connection, _job, cancellationToken);
-        var outcome = asked.HasWork ? await runner.RunJobAsync(connection, _job, cancellationToken) : asked.Failure;
+        var outcome = asked.Failure;
+        if (asked.HasWork)
+        {
+            // Before the run, which can take long; a job that closes this lane must not wait for it.
+            admission.MarkLongTurn();
+            outcome = await runner.RunJobAsync(connection, _job, cancellationToken);
+        }
+
         if (outcome is not null)
         {
             pass.NoteWork();

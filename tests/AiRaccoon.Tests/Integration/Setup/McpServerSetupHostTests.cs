@@ -160,16 +160,13 @@ public class McpServerSetupHostTests : IAsyncLifetime
     }
 
     [RetryFact]
-    public void HttpHost_GivesBothVacuumJobsTheAdmissionLaneOneUses()
+    public void HttpHost_LaneOneUsesTheAdmissionTheTurnsAreGiven()
     {
         using var lease = LoopbackPort.Reserve();
         var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
 
-        var admission = host.Services.GetRequiredService<ExecutorLanes>().Admission.ShouldNotBeNull();
-        var jobs = host.Services.GetRequiredService<IReadOnlyList<IMaintenanceJob>>();
-
-        jobs.OfType<VacuumJob>().ShouldHaveSingleItem().Admission.ShouldBeSameAs(admission);
-        jobs.OfType<Vec0ReclaimJob>().ShouldHaveSingleItem().Admission.ShouldBeSameAs(admission);
+        host.Services.GetRequiredService<ExecutorLanes>().Admission
+            .ShouldBeSameAs(host.Services.GetRequiredService<LaneAdmission>());
     }
 
     [RetryFact]
@@ -179,12 +176,13 @@ public class McpServerSetupHostTests : IAsyncLifetime
         var host = McpServerSetup.CreateServerHost(Config(McpTransport.Http, lease.Port));
 
         var declared = host.Services.GetRequiredService<IReadOnlyList<IMaintenanceJob>>()
-            .Where(job => job.RewritesEntries).Select(job => job.GetType());
+            .Where(job => job.NeedsEmbeddingLaneClosed).Select(job => job.GetType());
 
         declared.ShouldBe(
         [
             typeof(ChunkBackfillJob), typeof(NoteChunkOrderRepairJob), typeof(ChunkBoundaryRepairJob),
-            typeof(ChunkIndexRepairJob), typeof(ReingestRepairJob), typeof(ProjectIdsRepairJob)
+            typeof(ChunkIndexRepairJob), typeof(ReingestRepairJob), typeof(ProjectIdsRepairJob), typeof(VacuumJob),
+            typeof(Vec0ReclaimJob)
         ], ignoreOrder: true);
     }
 
