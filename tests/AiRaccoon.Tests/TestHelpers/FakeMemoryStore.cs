@@ -115,6 +115,10 @@ public class FakeMemoryStore : IMemoryStore, ISettingsStore, IDigestClaimStore
     public virtual Task SetSettingAsync(string key, string value, CancellationToken cancellationToken = default) =>
         throw NotOverridden(nameof(SetSettingAsync));
 
+    public virtual Task<int> DeleteSourceFileAsync(string projectId, string path,
+        CancellationToken cancellationToken = default) =>
+        DeleteSourcePathAsync(projectId, path, cancellationToken);
+
     public virtual Task<int> DeleteSourcePathAsync(string projectId, string path,
         CancellationToken cancellationToken = default) =>
         throw NotOverridden(nameof(DeleteSourcePathAsync));

@@ -749,7 +749,9 @@ public sealed partial class WatchPipeline(
 
         if (evt.OldPath is not null)
         {
-            foreach (var moved in files.Keys.Where(path => IngestPath.IsWithinScope(path, evt.OldPath)).ToArray())
+            // Where something stands at the old path again, a file that exists there keeps its reason.
+            foreach (var moved in files.Keys.Where(path => IngestPath.IsWithinScope(path, evt.OldPath) &&
+                                                           !(IsMovedAway(evt) && File.Exists(path))).ToArray())
             {
                 files.Remove(moved);
             }

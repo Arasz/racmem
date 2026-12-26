@@ -354,7 +354,18 @@ public sealed class WatchDigestExecutor(
         {
             var moved = IngestPath.PathComparer.Equals(file, path) ||
                         (file.Length > under.Length && IngestPath.PathComparer.Equals(file[..under.Length], under));
-            if (moved && !File.Exists(file))
+            if (!moved || File.Exists(file))
+            {
+                continue;
+            }
+
+            if (Directory.Exists(file))
+            {
+                // A file that is a directory now: a delete by path would take the files inside it too.
+                await store.DeleteSourceFileAsync(projectId, file, cancellationToken);
+                await watchStore.UpdateLastChangeAsync(projectId, watchPath, Now(), cancellationToken);
+            }
+            else
             {
                 await DeletePathAsync(projectId, watchPath, file, cancellationToken);
             }

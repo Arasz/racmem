@@ -458,8 +458,10 @@ public sealed class WatchDigestConcurrencyTests
             .ShouldBeGreaterThan(0, "a file made in the new directory keeps its rows");
     }
 
-    [RetryFact]
-    public async Task AFileRenamedAndReplacedByADirectory_LosesItsRows()
+    [RetryTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFileRenamedAndReplacedByADirectory_LosesItsRows(bool childDigestedFirst)
     {
         var token = TestContext.Current.CancellationToken;
         using var bank = new Bank("digest-file-to-dir");
@@ -469,12 +471,28 @@ public sealed class WatchDigestConcurrencyTests
         var renamed = Path.Combine(bank.WatchDir, "b.md");
         File.Move(bank.FilePath, renamed);
         Directory.CreateDirectory(bank.FilePath);
+        var child = Path.Combine(bank.FilePath, "d.md");
+        await File.WriteAllTextAsync(child, $"{Sentinel} childbody", token);
+        WatchEvent[] childEvents = [new(Project, child, WatchEventKind.Created)];
+        WatchEvent[] renameEvents =
+        [
+            new(Project, renamed, WatchEventKind.Renamed, bank.FilePath),
+            new(Project, bank.FilePath, WatchEventKind.Created)
+        ];
 
-        pipeline.Enqueue(new WatchEvent(Project, renamed, WatchEventKind.Renamed, bank.FilePath));
-        pipeline.Enqueue(new WatchEvent(Project, bank.FilePath, WatchEventKind.Created));
-        await pipeline.TickOnceAsync(token);
+        foreach (var events in childDigestedFirst ? new[] { childEvents, renameEvents } : [renameEvents, childEvents])
+        {
+            foreach (var evt in events)
+            {
+                pipeline.Enqueue(evt);
+            }
+
+            await pipeline.TickOnceAsync(token);
+        }
 
         (await bank.CountEntriesAsync(process, "v1body", token)).ShouldBe(0, "a.md is a directory now");
+        (await bank.CountEntriesAsync(process, "childbody", token, path: child))
+            .ShouldBeGreaterThan(0, "the file inside it exists, so its rows stay");
     }
 
     /// <summary>One bank + watched dir; every <see cref="Process"/> is an independent connection stack over it.</summary>

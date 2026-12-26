@@ -77,8 +77,18 @@ public sealed partial class SqliteMemoryStore
     ///     transaction — a delete-then-recreate cycle must not hash-skip back to stale chunks.
     ///     Watch registration survives.
     /// </summary>
-    public async Task<int> DeleteSourcePathAsync(string projectId, string path,
-        CancellationToken cancellationToken = default)
+    public Task<int> DeleteSourcePathAsync(string projectId, string path,
+        CancellationToken cancellationToken = default) =>
+        DeleteSourceAsync(projectId, path, PathSubtree.Low(path), PathSubtree.High(path), cancellationToken);
+
+    /// <inheritdoc />
+    public Task<int> DeleteSourceFileAsync(string projectId, string path,
+        CancellationToken cancellationToken = default) =>
+        // An empty range: nothing under the path matches.
+        DeleteSourceAsync(projectId, path, path, path, cancellationToken);
+
+    private async Task<int> DeleteSourceAsync(string projectId, string path, string subtreeLow, string subtreeHigh,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -88,8 +98,8 @@ public sealed partial class SqliteMemoryStore
         {
             projectId,
             path,
-            subtreeLow = PathSubtree.Low(path),
-            subtreeHigh = PathSubtree.High(path),
+            subtreeLow,
+            subtreeHigh,
             deletedAt = timeProvider.GetUtcNow().ToUnixTimeSeconds()
         };
         return await connection.InWriteTransactionAsync(async () =>

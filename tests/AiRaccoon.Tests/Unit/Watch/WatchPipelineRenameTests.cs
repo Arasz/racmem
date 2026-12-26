@@ -58,6 +58,25 @@ public sealed class WatchPipelineRenameTests : IDisposable
         pipeline.HasPendingDigests.ShouldBeFalse();
     }
 
+    [Fact]
+    public async Task AMovedAwayDirectory_MadeAgain_KeepsItsSkippedFilesListed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var oldDir = IngestPath.Normalize(Path.Combine(_dir.Path, "old"));
+        Directory.CreateDirectory(oldDir);
+        var skipped = Path.Combine(oldDir, "data.bin");
+        await File.WriteAllBytesAsync(skipped, [0, 1, 2, 0], ct);
+        var pipeline = Pipeline(_stack.Executor);
+        pipeline.Enqueue(new WatchEvent(Project, skipped, WatchEventKind.Created));
+        await pipeline.TickOnceAsync(ct);
+        pipeline.GetStatuses(Project).Single().SkippedCount.ShouldBe(1);
+
+        pipeline.Enqueue(new WatchEvent(Project, Path.Combine(_dir.Path, "new"), WatchEventKind.Renamed, oldDir));
+        await pipeline.TickOnceAsync(ct);
+
+        pipeline.GetStatuses(Project).Single().Skipped.Select(f => f.Path).ShouldBe([skipped]);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

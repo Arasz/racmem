@@ -11,8 +11,9 @@ the base has no such member), ac1 and ac2 fail and the two "moved away" tests pa
 A drain of one watch took 2.0 s for 4,000 paths and 49 s for 20,000 when each tick looked up every pending
 path again. With the cached lookup it took 0.24 s and 4.1 s.
 
-Green for every row: `--filter-class '*Watch*' '*BackgroundWorkGate*' '*Feature*'`, 832 total, 0 failed,
-827 passed (with `*GateCoverage*`, `*RetrySurface*`, `*LoggerMessage*`), 5 skipped (none of them is an S4 test). Linux skips the case-only rename tests.
+Green for every row: `--filter-class '*Watch*' '*BackgroundWorkGate*' '*Feature*'`, 922 total, 0 failed,
+917 passed (with `*GateCoverage*`, `*RetrySurface*`, `*LoggerMessage*`, `*MemoryStorePort*`,
+`*SqliteMemoryStoreIntegration*`, `*SharedProject*`, `*Architecture*`), 5 skipped (none of them is an S4 test). Linux skips the case-only rename tests.
 
 ## Acceptance criteria
 
@@ -56,6 +57,8 @@ Green for every row: `--filter-class '*Watch*' '*BackgroundWorkGate*' '*Feature*
 | Busy count kept after a removed watch | Keep `_busyAttempts` in `UnregisterWatch` | `TheBusyWait_StartsAgain_AfterAFailureOrARemovedWatch(removed: True)` | `DigestCalls should be 4 but was 3` | passed |
 | Busy count kept after another failure | No `ForgetBusy` on failure | the same test, `removed: False` | `DigestCalls should be 5 but was 4` | passed |
 | An edited waiting path loses its place | `Put` gives a new order | `AnEditedWaitingPath_KeepsItsPlace` | `Calls should contain .../f0064.md` | passed |
+| Removing a moved-away file also removed the files inside the directory that now has its name | Head `e7d3cf80` | `AFileRenamedAndReplacedByADirectory_LosesItsRows(childDigestedFirst: True)` | `childbody count should be greater than 0 but was 0` | passed, both orders |
+| A moved-away mark dropped skip reasons of files that exist | Head `e7d3cf80` | `AMovedAwayDirectory_MadeAgain_KeepsItsSkippedFilesListed` | `Skipped should be [.../old/data.bin] but was []` | passed |
 
 ## Known limit
 
