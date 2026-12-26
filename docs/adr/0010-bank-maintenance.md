@@ -96,4 +96,4 @@ the provenance of the 128 is in `docs/work/2026-10-20-embed-rows-per-run-range.m
 time-only cadence. The server checks once each hour and runs VACUUM only when at least 10% of the pages and at least 64 MB
 are free and no digest or embed backlog waits; a backlog defers it for at most 24 h.
 `maintenance.vacuum-interval-days` changes only the time between runs. ANALYZE still follows a VACUUM, and the
-`statistics` job runs `PRAGMA optimize` once a day for a bank that needs none.
+`statistics` job runs `PRAGMA optimize` once a day on every bank.

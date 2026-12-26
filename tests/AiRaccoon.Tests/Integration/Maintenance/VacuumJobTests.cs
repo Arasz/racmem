@@ -153,12 +153,13 @@ public sealed class VacuumJobTests : IDisposable
         _backlog.Waiting = true;
         var job = Job();
 
-        for (var hour = 0; hour < 24; hour++)
+        for (var tick = 0; tick < 24 * 240; tick++)
         {
-            (await IsDueAsync(connection, job)).ShouldBeFalse($"hour {hour}");
-            _time.Advance(TimeSpan.FromHours(1));
+            (await IsDueAsync(connection, job)).ShouldBeFalse($"tick {tick}");
+            _time.Advance(TimeSpan.FromSeconds(15));
         }
 
+        _pageReads.ShouldBe(24, "a check that a backlog declines is not repeated for an hour");
         (await IsDueAsync(connection, job)).ShouldBeTrue();
     }
 
@@ -174,6 +175,23 @@ public sealed class VacuumJobTests : IDisposable
         _time.Advance(TimeSpan.FromHours(1));
 
         (await IsDueAsync(connection, job)).ShouldBeTrue();
+    }
+
+    [RetryFact]
+    public async Task ALaterBacklog_MayDeferForAnotherDay()
+    {
+        await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
+        _backlog.Waiting = true;
+        var job = Job();
+        (await IsDueAsync(connection, job)).ShouldBeFalse();
+        _backlog.Waiting = false;
+        _time.Advance(TimeSpan.FromHours(1));
+        (await IsDueAsync(connection, job)).ShouldBeTrue();
+        _backlog.Waiting = true;
+
+        _time.Advance(TimeSpan.FromHours(24));
+
+        (await IsDueAsync(connection, job)).ShouldBeFalse("this backlog has only now started to defer the VACUUM");
     }
 
     [RetryFact]

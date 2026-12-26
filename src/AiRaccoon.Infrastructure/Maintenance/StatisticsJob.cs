@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace AiRaccoon.Infrastructure.Maintenance;
 
-/// <summary>Refreshes planner statistics once a day, for a bank that no VACUUM ever analyzes.</summary>
+/// <summary>Refreshes planner statistics once a day, also for a bank that no VACUUM ever analyzes.</summary>
 public sealed class StatisticsJob : IMaintenanceJob
 {
     public const string JobName = "statistics";
