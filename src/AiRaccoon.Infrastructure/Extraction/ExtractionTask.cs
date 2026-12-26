@@ -10,8 +10,8 @@ using Microsoft.Extensions.Logging;
 namespace AiRaccoon.Infrastructure.Extraction;
 
 /// <summary>
-///     Shared extraction on the background scheduler: while enabled, every turn proposes or promotes
-///     each project's committed memories to the shared tier (dedup, idempotent, never delete).
+///     Shared extraction on the background scheduler: while enabled, a pass proposes or promotes each project's
+///     committed memories to the shared tier, one project per turn (dedup, idempotent, never delete).
 ///     Off by default, settings-driven, and best-effort per project.
 /// </summary>
 public sealed partial class ExtractionTask(
@@ -23,10 +23,18 @@ public sealed partial class ExtractionTask(
     IMeasurementRecorder recorder,
     IOperationTelemetry telemetry,
     ILogger<ExtractionTask> logger)
-    : ILaneTurn
+    : ILaneTurn, IDisposable
 {
     /// <summary>Span name and `operation` tag of one extraction pass.</summary>
     internal const string OperationName = "extraction.pass";
+
+    private PerProjectPass<ExtractionPass>? _perProject;
+
+    private PerProjectPass<ExtractionPass> Passes => _perProject ??= new PerProjectPass<ExtractionPass>(telemetry,
+        OperationName, OpenPassAsync, ExtractNextProjectAsync, Complete);
+
+    /// <summary>Reports a pass that shutdown left open.</summary>
+    public void Dispose() => _perProject?.Dispose();
 
     public ILaneTopic CreateTopic() => new LaneTopic<ExtractionRequest>("extraction", pump,
         (_, cancellationToken) => RunAsync(cancellationToken), TimeSpan.FromMinutes(5), timeProvider, recorder, logger);
@@ -34,12 +42,16 @@ public sealed partial class ExtractionTask(
     public ICadenceTrigger CreateTrigger() => new CadenceTrigger<ExtractionRequest>(pump, new ExtractionRequest(),
         cancellationToken => new ValueTask<TimeSpan>(ReadIntervalSafeAsync(cancellationToken)), timeProvider, logger);
 
-    /// <summary>One pass over every project; a failure is logged here and nothing is left waiting.</summary>
+    /// <summary>Runs one turn, one project, and queues the next one; a failed turn ends the pass until the next tick.</summary>
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         try
         {
-            await RunOnceAsync(cancellationToken);
+            await Passes.RunTurnAsync(cancellationToken);
+            if (Passes.HasMore)
+            {
+                pump.TryEnqueue(new ExtractionRequest());
+            }
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -78,21 +90,52 @@ public sealed partial class ExtractionTask(
         }
     }
 
-    /// <summary>One extraction pass: enabled check, per-project propose/promote. Test seam.</summary>
-    internal async Task RunOnceAsync(CancellationToken cancellationToken) => await telemetry.RunPassCountingFailuresAsync(OperationName, RunPassAsync, cancellationToken);
+    /// <summary>One whole pass, turn after turn. Test seam.</summary>
+    internal Task RunOnceAsync(CancellationToken cancellationToken) => Passes.RunAllAsync(cancellationToken);
 
     /// <summary>
-    ///     Runs the pass and returns the number of projects whose propose/promote threw
-    ///     (H8): RunOnceAsync uses this to decide Succeeded vs PartiallyFailed.
+    ///     Proposes or promotes for one project and returns 1 when it threw (H8): the telemetry uses the count to
+    ///     decide Succeeded vs PartiallyFailed.
     /// </summary>
-    private async Task<int> RunPassAsync(IOperationScope pass, CancellationToken cancellationToken)
+    private async Task<int> ExtractNextProjectAsync(string projectId, ExtractionPass pass,
+        CancellationToken cancellationToken)
     {
-        // Default 30-minute cadence (WP13 span-volume fix): low-volume enough that spanning every
-        // pass costs nothing, so every pass is worth reading rather than distinguishing on candidates.
-        pass.NoteWork();
-        var enabled = ExtractionConfigKeys.ParseEnabled(
-            await store.GetSettingAsync(ExtractionConfigKeys.EnabledGlobal, cancellationToken));
-        if (!enabled)
+        try
+        {
+            pass.Promoted += await ExtractProjectAsync(pass, projectId, cancellationToken);
+            return 0;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw; // shutdown: no per-project failure noise, no doomed round-trips (S5)
+        }
+        catch (Exception ex) when (ex.IsBankBusy())
+        {
+            // The project is deferred to the next pass (WP12 convoy), not failed with a stack trace.
+            Log.ProjectDeferred(logger, projectId);
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            Log.ProjectFailed(logger, projectId, ex);
+            return 1;
+        }
+    }
+
+    private void Complete(IOperationScope scope, int projects, ExtractionPass pass)
+    {
+        scope.Tag("projects", projects.ToString());
+        scope.Tag("promoted", pass.Promoted.ToString());
+        // "failures" is tagged by PartiallyFailed (the telemetry), not here — one place sets it.
+        Log.RunCompleted(logger, projects, pass.Promoted);
+    }
+
+    /// <summary>Proposes or promotes one project and returns how many memories it shared.</summary>
+    private async Task<int> ExtractProjectAsync(ExtractionPass pass, string projectId, CancellationToken cancellationToken)
+    {
+        // Read in every turn: a pass stays open across other work, and the user can stop sharing in it.
+        if (!ExtractionConfigKeys.ParseEnabled(
+                await store.GetSettingAsync(ExtractionConfigKeys.EnabledGlobal, cancellationToken)))
         {
             Log.Skipped(logger);
             return 0;
@@ -100,90 +143,84 @@ public sealed partial class ExtractionTask(
 
         var mode = ExtractionConfigKeys.ParseMode(
             await store.GetSettingAsync(ExtractionConfigKeys.ModeGlobal, cancellationToken));
-        var projects = await store.GetProjectIdsAsync(cancellationToken);
-        if (projects.Count == 0)
-        {
-            Log.NoProjects(logger);
-            return 0;
-        }
-
         double? threshold = null;
         if (mode == ExtractMode.Promote)
         {
             // Propose mode ignores the threshold (it stays a full-fidelity review tool). A store
-            // failure here fails the whole pass closed via RunOnceAsync: nothing is shared on a
+            // failure here fails this project closed: nothing is shared on a
             // pass that could not read its own guard rail.
             threshold = ExtractionConfigKeys.ParseAutoPromoteThreshold(
                 await store.GetSettingAsync(ExtractionConfigKeys.AutoPromoteThresholdGlobal, cancellationToken));
         }
 
-        var sharedIndex = await store.GetSharedIndexAsync(cancellationToken);
+        var sharedIndex = pass.SharedIndex;
         var promotedTotal = 0;
-        var failures = 0;
-        foreach (var projectId in projects)
+        if (mode == ExtractMode.Promote)
         {
-            try
+            if (threshold.HasValue)
             {
-                if (mode == ExtractMode.Promote)
-                {
-                    if (threshold.HasValue)
-                    {
-                        // Score-gated auto-promote: rank fresh, queue only qualifiers, share them
-                        // in the same pass. Sub-threshold rows never enter the queue, so no review
-                        // backlog accumulates; the manual MCP promote path stays unfiltered.
-                        await extraction.ProposeAsync(projectId, sharedIndex,
-                            false, SharedExtractionService.DefaultCandidateLimit, threshold,
-                            cancellationToken);
-                    }
-
-                    // Promote-from-queue: the propose tier is the source of truth.
-                    var outcome = await queue
-                        .PromoteAsync([projectId], SharedExtractionService.DefaultCandidateLimit, threshold,
-                            cancellationToken);
-                    promotedTotal += outcome.PromotedHashes.Count;
-                    var candidateCount = outcome.PromotedHashes.Count + outcome.Absorbed
-                                                                      + outcome.SkippedDuplicates + outcome.Failures.Count;
-                    Log.Pass(logger, projectId, mode, candidateCount, outcome.PromotedHashes.Count,
-                        outcome.Absorbed);
-                    if (outcome.Failures.Count > 0)
-                    {
-                        // One summary per batch; the per-failure detail lives in the outcome,
-                        // and the failure count is metered (ai_raccoon.queue.promote_failures).
-                        Log.PromoteFailures(logger, projectId, outcome.Failures.Count);
-                    }
-
-                    continue;
-                }
-
-                var candidates = await extraction.ProposeAsync(projectId, sharedIndex,
-                    false, SharedExtractionService.DefaultCandidateLimit,
-                    cancellationToken: cancellationToken);
-
-                // Per-pass summary only; candidate counts are metered, not logged per row.
-                Log.Pass(logger, projectId, mode, candidates.Count, 0, 0);
+                // Score-gated auto-promote: rank fresh, queue only qualifiers, share them
+                // in the same pass. Sub-threshold rows never enter the queue, so no review
+                // backlog accumulates; the manual MCP promote path stays unfiltered.
+                await extraction.ProposeAsync(projectId, sharedIndex,
+                    false, SharedExtractionService.DefaultCandidateLimit, threshold,
+                    cancellationToken);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+
+            // Promote-from-queue: the propose tier is the source of truth.
+            var outcome = await queue
+                .PromoteAsync([projectId], SharedExtractionService.DefaultCandidateLimit, threshold,
+                    cancellationToken);
+            promotedTotal += outcome.PromotedHashes.Count;
+            var candidateCount = outcome.PromotedHashes.Count + outcome.Absorbed
+                                                              + outcome.SkippedDuplicates + outcome.Failures.Count;
+            Log.Pass(logger, projectId, mode, candidateCount, outcome.PromotedHashes.Count,
+                outcome.Absorbed);
+            if (outcome.Failures.Count > 0)
             {
-                throw; // shutdown: no per-project failure noise, no doomed round-trips (S5)
+                // One summary per batch; the per-failure detail lives in the outcome,
+                // and the failure count is metered (ai_raccoon.queue.promote_failures).
+                Log.PromoteFailures(logger, projectId, outcome.Failures.Count);
             }
-            catch (Exception ex) when (ex.IsBankBusy())
-            {
-                // The project is deferred to the next pass (WP12 convoy), not failed with a stack trace.
-                Log.ProjectDeferred(logger, projectId);
-                failures++;
-            }
-            catch (Exception ex)
-            {
-                Log.ProjectFailed(logger, projectId, ex);
-                failures++;
-            }
+
+            return promotedTotal;
         }
 
-        pass.Tag("projects", projects.Count.ToString());
-        pass.Tag("promoted", promotedTotal.ToString());
-        // "failures" is tagged by PartiallyFailed (RunOnceAsync), not here — one place sets it.
-        Log.RunCompleted(logger, projects.Count, promotedTotal);
-        return failures;
+        var candidates = await extraction.ProposeAsync(projectId, sharedIndex,
+            false, SharedExtractionService.DefaultCandidateLimit,
+            cancellationToken: cancellationToken);
+
+        // Per-pass summary only; candidate counts are metered, not logged per row.
+        Log.Pass(logger, projectId, mode, candidates.Count, 0, 0);
+
+        return promotedTotal;
+    }
+
+    /// <summary>The project list and shared index, read once per pass; null when there is nothing to do.</summary>
+    private async Task<PassPlan<ExtractionPass>?> OpenPassAsync(IOperationScope scope,
+        CancellationToken cancellationToken)
+    {
+        // Default 30-minute cadence (WP13 span-volume fix): low-volume enough that spanning every
+        // pass costs nothing, so every pass is worth reading rather than distinguishing on candidates.
+        scope.NoteWork();
+        var enabled = ExtractionConfigKeys.ParseEnabled(
+            await store.GetSettingAsync(ExtractionConfigKeys.EnabledGlobal, cancellationToken));
+        if (!enabled)
+        {
+            Log.Skipped(logger);
+            return null;
+        }
+
+        var projects = await store.GetProjectIdsAsync(cancellationToken);
+        if (projects.Count == 0)
+        {
+            Log.NoProjects(logger);
+            return null;
+        }
+
+        var sharedIndex = await store.GetSharedIndexAsync(cancellationToken);
+        return new PassPlan<ExtractionPass>(projects,
+            new ExtractionPass { SharedIndex = sharedIndex });
     }
 
     private async Task<TimeSpan> ReadStoredIntervalAsync(CancellationToken cancellationToken)
@@ -191,6 +228,13 @@ public sealed partial class ExtractionTask(
         var minutes = ExtractionConfigKeys.ParseIntervalMinutes(
             await store.GetSettingAsync(ExtractionConfigKeys.IntervalMinutesGlobal, cancellationToken));
         return TimeSpan.FromMinutes(minutes);
+    }
+
+    private sealed class ExtractionPass
+    {
+        public required SharedIndex SharedIndex { get; init; }
+
+        public int Promoted { get; set; }
     }
 
     private static partial class Log

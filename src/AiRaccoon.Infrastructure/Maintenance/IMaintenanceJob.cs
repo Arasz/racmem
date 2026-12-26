@@ -30,6 +30,9 @@ public interface IMaintenanceJob
     /// </summary>
     ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken);
 
+    /// <summary>Asked when the interval is over; false leaves the job for a later check and writes no stamp.</summary>
+    ValueTask<bool> MayRunAsync(SqliteConnection connection, CancellationToken cancellationToken) => ValueTask.FromResult(true);
+
     /// <summary>
     ///     On-demand due-ness: true when the job has outstanding work right now, independent of
     ///     <see cref="Interval" />/<c>maintenance_jobs.last_run_at</c> — the runner stamps that

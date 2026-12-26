@@ -344,7 +344,7 @@ public sealed class EntryEmbedderPoisonRowTests : IDisposable
 
     /// <summary>384-dim test engine: a call containing a <see cref="Poison" /> input throws, one containing
     /// <see cref="Busy" /> throws SQLITE_BUSY, and <see cref="EngineDown" /> makes every call throw.</summary>
-    private sealed class PoisonEmbeddingService : IEmbeddingService, IEmbeddingGenerator<string, Embedding<float>>
+    internal sealed class PoisonEmbeddingService : IEmbeddingService, IEmbeddingGenerator<string, Embedding<float>>
     {
         public bool PoisonEnabled { get; set; } = true;
 

@@ -69,7 +69,7 @@ public sealed class FirstContactRehearsal(ITestOutputHelper output)
                 new ChunkBackfillJob(new AiRaccoon.Core.Memory.EntryKindClassifier(), TestData.RealFileTypeMatcher(), TestData.RealMarkdownChunker(),
                     TestData.RealPlainTextChunker(), TimeProvider.System, TestData.CreateEmbeddingService()),
                 new Vec0ReclaimJob(),
-                new VacuumJob()
+                VacuumJobs.Ungated()
             ], TestContext.Current.CancellationToken);
         var jobsElapsed = DateTimeOffset.UtcNow - jobsStarted;
 

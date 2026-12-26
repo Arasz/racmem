@@ -89,3 +89,11 @@ settings table. The default (128) stays inside the range, so an unset bank behav
 as before. The mechanics — what a pass costs, and what the value does and does not change —
 are recorded in [ADR-0136](0136-the-embed-drain-rows-per-run-runs-from-64-to-4096.md);
 the provenance of the 128 is in `docs/work/2026-10-20-embed-rows-per-run-range.md`.
+
+## Amendment (2026-12-26) — VACUUM needs free pages; statistics have their own job
+
+[ADR-0174](0174-all-background-work-goes-through-a-two-lane-executor.md), amendment 2026-12-25, items 6 and 7, replaces the
+time-only cadence. The server checks once each hour and runs VACUUM only when at least 10% of the pages and at least 64 MB
+are free and no digest or embed backlog waits; a backlog defers it for at most 24 h.
+`maintenance.vacuum-interval-days` changes only the time between runs. ANALYZE still follows a VACUUM, and the
+`statistics` job runs `PRAGMA optimize` once a day on every bank.
