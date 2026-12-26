@@ -69,7 +69,10 @@ public sealed class WatchDigestExecutor(
             ignoreRulesProvider.Invalidate(normalizedWatch);
         }
 
-        if (kind == WatchEventKind.Renamed && oldPath is not null)
+        // The pipeline marks the old side of a rename as the path renamed onto itself: the disk decides.
+        var movedAway = kind == WatchEventKind.Renamed && oldPath is not null &&
+                        string.Equals(IngestPath.Normalize(oldPath), normalized, StringComparison.Ordinal);
+        if (kind == WatchEventKind.Renamed && oldPath is not null && !movedAway)
         {
             await DeletePathAsync(projectId, normalizedWatch, IngestPath.Normalize(oldPath), cancellationToken);
         }
@@ -87,6 +90,11 @@ public sealed class WatchDigestExecutor(
             // A directory's own Created/Changed event: nothing to digest, and NOT a vanished file —
             // taking the delete cascade here would wipe the files inside it that a sibling digest in
             // the same batch just ingested (#509).
+            if (movedAway)
+            {
+                await DeleteVanishedAsync(projectId, normalizedWatch, normalized, cancellationToken);
+            }
+
             return new WatchDigestOutcome(null, WasDirectory: true);
         }
 
@@ -333,6 +341,36 @@ public sealed class WatchDigestExecutor(
 
     /// <summary>Computes SHA-256 over the normalized path and full file content.</summary>
     public static string ComputeHash(string normalizedPath, string content) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedPath + content)));
+
+    /// <summary>
+    ///     Drops what was indexed at or under a path that moved away and is a directory again, keeping every
+    ///     file that exists there now.
+    /// </summary>
+    private async Task DeleteVanishedAsync(string projectId, string watchPath, string path,
+        CancellationToken cancellationToken)
+    {
+        var under = path + Path.DirectorySeparatorChar;
+        foreach (var file in await watchStore.ListFilesAsync(projectId, cancellationToken))
+        {
+            var moved = IngestPath.PathComparer.Equals(file, path) ||
+                        (file.Length > under.Length && IngestPath.PathComparer.Equals(file[..under.Length], under));
+            if (!moved || File.Exists(file))
+            {
+                continue;
+            }
+
+            if (Directory.Exists(file))
+            {
+                // A file that is a directory now: a delete by path would take the files inside it too.
+                await store.DeleteSourcePathAsync(projectId, file, cancellationToken, includeSubtree: false);
+                await watchStore.UpdateLastChangeAsync(projectId, watchPath, Now(), cancellationToken);
+            }
+            else
+            {
+                await DeletePathAsync(projectId, watchPath, file, cancellationToken);
+            }
+        }
+    }
 
     private async Task DeletePathAsync(string projectId, string watchPath, string path,
         CancellationToken cancellationToken)

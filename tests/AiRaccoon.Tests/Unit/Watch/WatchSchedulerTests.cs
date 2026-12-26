@@ -132,17 +132,17 @@ public sealed class WatchSchedulerTests
     }
 
     [Fact]
-    public async Task RunBatch_ClampsConfiguredLimit_ToTheOneToSixteenRange()
+    public async Task RunBatch_SettingAboveTheProcessLimit_RunsAtMostFour()
     {
         var scheduler = new WatchScheduler();
-        var runner = new GatedRunner { Expected = 16 };
+        var runner = new GatedRunner { Expected = 4 };
         var jobs = Jobs("acme", "/w", 20);
 
         var batch = scheduler.RunBatchAsync(jobs, Concurrency(("acme", 99)), runner.Run,
             TestContext.Current.CancellationToken);
         await runner.AllExpectedStarted.Task.WaitAsync(TestContext.Current.CancellationToken);
 
-        runner.Started.ShouldBe(16);
+        runner.Started.ShouldBe(4, "the effective limit is min(project setting, 4)");
         runner.Release();
         await batch.WaitAsync(TestContext.Current.CancellationToken);
 
@@ -164,6 +164,42 @@ public sealed class WatchSchedulerTests
         runner.Release();
         await batch.WaitAsync(TestContext.Current.CancellationToken);
 
+        runner.Completed.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task EightProjects_RunAtMostFourDigests()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var scheduler = new WatchScheduler();
+        var runner = new GatedRunner { Expected = 4 };
+        var jobs = Enumerable.Range(0, 8).SelectMany(p => Jobs($"project-{p}", "/w", 4)).ToArray();
+
+        var batch = scheduler.RunBatchAsync(jobs, Concurrency(), runner.Run, ct);
+        await runner.AllExpectedStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await Task.Delay(TimeSpan.FromMilliseconds(200), ct);
+
+        runner.Started.ShouldBe(4, "the fifth digest waits for a free slot, whatever its project");
+        runner.Release();
+        await batch.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        runner.MaxConcurrent.ShouldBe(4);
+        runner.Completed.ShouldBe(32);
+    }
+
+    [Fact]
+    public async Task AFullProject_DoesNotHoldBackAnother()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var scheduler = new WatchScheduler();
+        var runner = new GatedRunner { Expected = 2 };
+        var jobs = Jobs("full", "/w1", 1).Concat(Jobs("full", "/w2", 1)).Concat(Jobs("other", "/w3", 1)).ToArray();
+
+        var batch = scheduler.RunBatchAsync(jobs, Concurrency(("full", 1)), runner.Run, ct);
+        await runner.AllExpectedStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        runner.Started.ShouldBe(2, "one digest of the full project and the other project's digest");
+        runner.Release();
+        await batch.WaitAsync(TimeSpan.FromSeconds(10), ct);
         runner.Completed.ShouldBe(3);
     }
 

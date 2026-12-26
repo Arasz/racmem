@@ -72,13 +72,13 @@ public sealed partial class SqliteMemoryStore
     }
 
     /// <summary>
-    ///     Removes every committed chunk of one source path and its subtree (directory delete
-    ///     cascades), plus the per-path watch fingerprints and their sync tombstones, in the same
+    ///     Removes every committed chunk of one source path and, unless told otherwise, its subtree (directory
+    ///     delete cascades), plus the per-path watch fingerprints and their sync tombstones, in the same
     ///     transaction — a delete-then-recreate cycle must not hash-skip back to stale chunks.
     ///     Watch registration survives.
     /// </summary>
     public async Task<int> DeleteSourcePathAsync(string projectId, string path,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool includeSubtree = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -88,8 +88,9 @@ public sealed partial class SqliteMemoryStore
         {
             projectId,
             path,
-            subtreeLow = PathSubtree.Low(path),
-            subtreeHigh = PathSubtree.High(path),
+            // Without the subtree the range is empty: nothing under the path matches.
+            subtreeLow = includeSubtree ? PathSubtree.Low(path) : path,
+            subtreeHigh = includeSubtree ? PathSubtree.High(path) : path,
             deletedAt = timeProvider.GetUtcNow().ToUnixTimeSeconds()
         };
         return await connection.InWriteTransactionAsync(async () =>

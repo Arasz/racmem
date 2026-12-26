@@ -652,7 +652,7 @@ internal sealed class FakeWatchMemoryStore : FakeMemoryStore
     }
 
     public override Task<int> DeleteSourcePathAsync(string projectId, string path,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool includeSubtree = true)
     {
         lock (_sync)
         {
@@ -690,4 +690,16 @@ internal sealed class FakeWatchMemoryStore : FakeMemoryStore
         Task.FromResult(new MemoryStats(0, PendingCounts.GetValueOrDefault(projectId), []));
 
     public override Task<IReadOnlyList<string>> GetProjectIdsAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>(ProjectIds);
+}
+
+internal static class WatchPipelineDrain
+{
+    /// <summary>Ticks until nothing is pending: one tick takes a bounded batch.</summary>
+    public static async Task DrainAsync(this WatchPipeline pipeline, CancellationToken cancellationToken)
+    {
+        do
+        {
+            await pipeline.TickOnceAsync(cancellationToken);
+        } while (pipeline.HasPendingDigests);
+    }
 }

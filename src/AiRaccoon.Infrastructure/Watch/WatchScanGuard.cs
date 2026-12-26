@@ -5,12 +5,16 @@ namespace AiRaccoon.Infrastructure.Watch;
 /// <summary>
 ///     Per-(projectId, path) scan single-flight: a <see cref="Run" /> call for a watch already
 ///     scanning joins the in-flight scan instead of starting a second one; <see cref="Cancel" />
-///     (fed by <see cref="WatchPipeline.UnregisterWatch" />) cancels only that watch's scan.
+///     (fed by <see cref="WatchPipeline.UnregisterWatch" />) cancels only that watch's scan. One scan runs
+///     in the process at a time; a queued scan counts as running.
 /// </summary>
 public sealed class WatchScanGuard : IWatchScanGuard
 {
     private readonly Dictionary<WatchKey, Entry> _entries = [];
     private readonly Lock _gate = new();
+
+    /// <summary>One folder scan runs in the process at a time (ADR-0174 amendment).</summary>
+    private readonly SemaphoreSlim _slot = new(1, 1);
 
     public int StartedScans { get; private set; }
 
@@ -21,7 +25,7 @@ public sealed class WatchScanGuard : IWatchScanGuard
     ///     case the caller joins the running scan's task. The scan always runs off-thread (async).
     /// </summary>
     public Task Run(string projectId, string path, Func<CancellationToken, Task> scan,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool full = false)
     {
         var key = new WatchKey(projectId, IngestPath.Normalize(path));
         Entry entry;
@@ -30,11 +34,21 @@ public sealed class WatchScanGuard : IWatchScanGuard
             if (_entries.TryGetValue(key, out var running))
             {
                 SkippedScans++;
+                if (full && running is { Full: false, Started: false })
+                {
+                    running.Scan = scan;
+                    running.Full = true;
+                }
+
                 return running.Completion.Task;
             }
 
             entry = new Entry(CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
-                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+            {
+                Scan = scan,
+                Full = full
+            };
             _entries[key] = entry;
             StartedScans++;
         }
@@ -43,7 +57,7 @@ public sealed class WatchScanGuard : IWatchScanGuard
         {
             try
             {
-                await scan(entry.Cts.Token);
+                await RunInSlotAsync(entry);
             }
             catch (OperationCanceledException) when (entry.Cts.IsCancellationRequested)
             {
@@ -60,6 +74,28 @@ public sealed class WatchScanGuard : IWatchScanGuard
         });
 
         return entry.Completion.Task;
+    }
+
+    /// <summary>A scan waits here for its turn; a cancelled wait never starts it.</summary>
+    private async Task RunInSlotAsync(Entry entry)
+    {
+        var cancellationToken = entry.Cts.Token;
+        await _slot.WaitAsync(cancellationToken);
+        try
+        {
+            Func<CancellationToken, Task> scan;
+            lock (_gate)
+            {
+                entry.Started = true;
+                scan = entry.Scan;
+            }
+
+            await scan(cancellationToken);
+        }
+        finally
+        {
+            _slot.Release();
+        }
     }
 
     /// <summary>Cancels the in-flight scan for one watch, if any; other watches are unaffected.</summary>
@@ -135,5 +171,12 @@ public sealed class WatchScanGuard : IWatchScanGuard
         public CancellationTokenSource Cts { get; } = cts;
 
         public TaskCompletionSource Completion { get; } = completion;
+
+        /// <summary>What runs when the slot comes; a full request replaces a queued changed-only one.</summary>
+        public required Func<CancellationToken, Task> Scan { get; set; }
+
+        public bool Full { get; set; }
+
+        public bool Started { get; set; }
     }
 }

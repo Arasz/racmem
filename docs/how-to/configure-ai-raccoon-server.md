@@ -311,6 +311,12 @@ meaningful — clearing a pool only affects the process doing the clearing.
 
 ---
 
+## Watch digest concurrency
+
+The server runs at most 4 file-watch digests at once, for all projects together.
+`racmem settings watch concurrency {project-id|*} {1..16}` (default 4) limits one project. The effective
+limit is the smaller of that setting and 4, so a value above 4 changes nothing.
+
 ## Tune what gets stored and what gets searched
 
 Four settings families gate the write path, the read path and the reaper. All are bank-global

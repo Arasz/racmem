@@ -1,3 +1,4 @@
+using AiRaccoon.Core.Ingestion;
 using AiRaccoon.Core.Watch;
 using AiRaccoon.Infrastructure.Watch;
 using Microsoft.Data.Sqlite;
@@ -8,8 +9,8 @@ using Xunit;
 namespace AiRaccoon.Tests.Unit.Watch;
 
 /// <summary>
-///     ADR-0168 decision 2: a busy bank is transient, so the digest is retried in place and an
-///     exhausted retry leaves the watch's state and its five-failure stop untouched.
+///     ADR-0174 amendment: a busy bank is transient, so the digest goes back to pending with a growing wait
+///     and leaves the watch's state and its five-failure stop untouched.
 /// </summary>
 [Trait(TestCategories.Category, TestCategories.Unit)]
 [Trait(TestCategories.Speed, TestCategories.Fast)]
@@ -17,7 +18,6 @@ public sealed class WatchPipelineBusyRetryTests : IDisposable
 {
     private const string Project = "acme";
     private const int DigestFailedEventId = 304;
-    private const int AttemptsPerDigest = 3;
 
     private readonly TempDir _dir = TempDir.New("pipeline-busy-retry");
     private readonly WatchTestStack _stack = new();
@@ -26,44 +26,83 @@ public sealed class WatchPipelineBusyRetryTests : IDisposable
     public void Dispose() => _dir.Dispose();
 
     [Fact]
-    public async Task Digest_ThatLosesTheLockOnce_IsRetriedInPlaceWithoutAFailure()
+    public async Task ALongLock_IsRequeued_AndTheFileIsIndexed()
     {
         var ct = TestContext.Current.CancellationToken;
         var file = await WriteAsync("busy.md");
         var recorder = new RecordingWatchRetryPolicy(_stack.RetryPolicy);
-        var executor = new BusyExecutor(_stack.Executor, busyCalls: 1);
+        var executor = new BusyExecutor(_stack.Executor, busyCalls: 5);
         var pipeline = Pipeline(executor, recorder);
 
         await TickAsync(pipeline, file, ct);
+        executor.DigestCalls.ShouldBe(1, "a busy digest makes one attempt and gives its slot back");
+        for (var i = 0; i < 5; i++)
+        {
+            await TickOnlyAsync(pipeline, ct);
+        }
 
-        executor.DigestCalls.ShouldBe(2, "the busy attempt is retried in place, not surfaced to the watch");
+        executor.DigestCalls.ShouldBe(6);
+        _stack.Memory.Ingested.ShouldHaveSingleItem();
         recorder.Failures.ShouldBe(0, "a lock is not a fault, so the retry counter is untouched");
-        _logs.GetSnapshot().ShouldNotContain(r => r.Id.Id == DigestFailedEventId,
-            "the retried digest succeeded, so nothing is reported as a digest failure");
+        executor.SetAsideCalls.ShouldBe(0, "a lock never sets a file aside");
+        executor.WasSetAsideCalls.ShouldBe(0);
+        _logs.GetSnapshot().ShouldNotContain(r => r.Id.Id == DigestFailedEventId, "a busy bank is no failed digest");
         pipeline.GetStatuses(Project).Single().State.ShouldBe(WatchState.Healthy);
     }
 
     [Fact]
-    public async Task FiveBusyDigests_NeitherStopTheWatchNorSetTheFileAside()
+    public async Task ABusyPath_WaitsTwiceAsLongEachTime_UpToSixtySeconds()
     {
         var ct = TestContext.Current.CancellationToken;
         var file = await WriteAsync("busy.md");
-        var recorder = new RecordingWatchRetryPolicy(_stack.RetryPolicy);
         var executor = new BusyExecutor(_stack.Executor, busyCalls: int.MaxValue);
-        var pipeline = Pipeline(executor, recorder);
+        var pipeline = Pipeline(executor, _stack.RetryPolicy);
+        await TickAsync(pipeline, file, ct);
 
-        for (var i = 0; i < 5; i++)
+        var calls = 1;
+        foreach (var seconds in new[] { 1, 2, 4, 8, 16, 32, 60, 60 })
         {
-            await TickAsync(pipeline, file, ct);
+            _stack.Time.Advance(TimeSpan.FromSeconds(seconds) - TimeSpan.FromMilliseconds(1));
+            await pipeline.TickOnceAsync(ct);
+            executor.DigestCalls.ShouldBe(calls, $"the wait is {seconds} s");
+            _stack.Time.Advance(TimeSpan.FromMilliseconds(1));
+            await pipeline.TickOnceAsync(ct);
+            executor.DigestCalls.ShouldBe(++calls, $"the wait is {seconds} s");
         }
+    }
 
-        executor.DigestCalls.ShouldBe(5 * AttemptsPerDigest, "every digest spends its three attempts before it gives up");
-        executor.SetAsideCalls.ShouldBe(0, "a lock never sets a file aside");
-        executor.WasSetAsideCalls.ShouldBe(0, "the exhausted retry does not even ask whether the file was set aside");
-        recorder.Failures.ShouldBe(0, "five transient locks must not reach the five-failure stop");
-        pipeline.GetStatuses(Project).Single().State.ShouldNotBe(WatchState.Stopped);
-        _logs.GetSnapshot().Count(r => r.Id.Id == DigestFailedEventId).ShouldBe(5,
-            "each exhausted digest still reports the existing digest failure");
+    [Fact]
+    public async Task ANewerEvent_KeepsTheBusyWait()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var file = await WriteAsync("busy.md");
+        var executor = new BusyExecutor(_stack.Executor, busyCalls: int.MaxValue);
+        var pipeline = Pipeline(executor, _stack.RetryPolicy);
+        await TickAsync(pipeline, file, ct);
+
+        pipeline.Enqueue(new WatchEvent(Project, file, WatchEventKind.Changed));
+        await pipeline.TickOnceAsync(ct);
+
+        executor.DigestCalls.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ASuccess_StartsTheNextBusyWaitAtOneSecond()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var file = await WriteAsync("busy.md");
+        var executor = new BusyExecutor(_stack.Executor, busyCalls: 2);
+        var pipeline = Pipeline(executor, _stack.RetryPolicy);
+        await TickAsync(pipeline, file, ct);
+        await TickOnlyAsync(pipeline, ct);
+        await TickOnlyAsync(pipeline, ct);
+
+        executor.BusyAgain(1);
+        await TickAsync(pipeline, file, ct);
+        _stack.Time.Advance(TimeSpan.FromSeconds(1));
+        await pipeline.TickOnceAsync(ct);
+
+        executor.DigestCalls.ShouldBe(5);
     }
 
     /// <summary>
@@ -91,35 +130,76 @@ public sealed class WatchPipelineBusyRetryTests : IDisposable
         recorder.Failures.ShouldBe(0, "contention is not a fault");
     }
 
-    /// <summary>
-    ///     A rename deletes its source before it can lose the claim, and that delete is not idempotent
-    ///     once the user recreates the file: replaying the rename would drop the rows of a file that is
-    ///     back on disk. Repeated claim loss must retry the destination alone.
-    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheBusyWait_StartsAgain_AfterAFailureOrARemovedWatch(bool removed)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var file = await WriteAsync("busy.md");
+        var executor = new BusyExecutor(_stack.Executor, busyCalls: 2);
+        var pipeline = Pipeline(executor, _stack.RetryPolicy);
+        await TickAsync(pipeline, file, ct);
+        await TickOnlyAsync(pipeline, ct);
+        if (removed)
+        {
+            pipeline.UnregisterWatch(Project, _dir.Path);
+            pipeline.RegisterWatch(Project, _dir.Path);
+        }
+        else
+        {
+            executor.FailNext = true;
+            await TickOnlyAsync(pipeline, ct);
+        }
+
+        executor.BusyAgain(1);
+        await TickAsync(pipeline, file, ct);
+        var calls = executor.DigestCalls;
+        _stack.Time.Advance(TimeSpan.FromSeconds(1));
+        await pipeline.TickOnceAsync(ct);
+
+        executor.DigestCalls.ShouldBe(calls + 1, "the next busy wait is 1 s again");
+    }
+
+    /// <summary>A rename is two marks, so a retry of its destination never replays the source's removal.</summary>
     [Fact]
     public async Task Rename_ThatLosesTheClaimRepeatedly_DeletesItsSourceOnlyOnce()
     {
         var ct = TestContext.Current.CancellationToken;
-        var from = await WriteAsync("renamed-from.md");
+        var from = _dir.File("renamed-from.md");
         var to = await WriteAsync("renamed-to.md");
         var recorder = new RecordingWatchRetryPolicy(_stack.RetryPolicy);
-        var executor = new RenameLosingClaimExecutor(_stack.Executor, _stack.Memory, losingCalls: 2);
+        var executor = new LosingClaimExecutor(_stack.Executor, losingCalls: 2, onlyPath: IngestPath.Normalize(to));
         var pipeline = Pipeline(executor, recorder);
 
         pipeline.Enqueue(new WatchEvent(Project, to, WatchEventKind.Renamed, from));
-        _stack.Time.Advance(TimeSpan.FromMinutes(1));
-        await pipeline.TickOnceAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
-
-        // The source is back on disk by now, as a branch switch or a recreate would leave it.
+        await TickOnlyAsync(pipeline, ct);
         await File.WriteAllTextAsync(from, "recreated", ct);
         await TickOnlyAsync(pipeline, ct);
         await TickOnlyAsync(pipeline, ct);
 
-        executor.SourcesSeen.ShouldBe([from], "the retry carries no source path, so the rename cannot be replayed");
-        _stack.Memory.DeletedPaths.Count(d => d.Path == from).ShouldBe(1,
+        _stack.Memory.DeletedPaths.Count(d => d.Path == IngestPath.Normalize(from)).ShouldBe(1,
             "the source cleanup ran once; a replay would have deleted the recreated file's rows");
-        _stack.Memory.Ingested.ShouldContain(i => i.Path == to, "and the destination finally landed");
+        _stack.Memory.Ingested.ShouldContain(i => i.Path == IngestPath.Normalize(to), "and the destination finally landed");
         recorder.Failures.ShouldBe(0, "contention is still not a fault");
+    }
+
+    /// <summary>A case-only rename stays one event; its removal ran before the claim was lost.</summary>
+    [Fact]
+    public async Task CaseRename_ThatLosesTheClaim_IsRetriedWithoutItsSource()
+    {
+        Assert.SkipUnless(!OperatingSystem.IsLinux(), "a case-only rename is one event only where the OS ignores case");
+        var ct = TestContext.Current.CancellationToken;
+        var from = _dir.File("case.md");
+        var to = await WriteAsync("Case.md");
+        var executor = new LosingClaimExecutor(_stack.Executor, losingCalls: 1);
+        var pipeline = Pipeline(executor, _stack.RetryPolicy);
+
+        pipeline.Enqueue(new WatchEvent(Project, to, WatchEventKind.Renamed, from));
+        await TickOnlyAsync(pipeline, ct);
+        await TickOnlyAsync(pipeline, ct);
+
+        executor.SourcesSeen.ShouldBe([IngestPath.Normalize(from), null]);
     }
 
     private WatchPipeline Pipeline(IWatchDigestExecutor executor, IWatchRetryPolicy retryPolicy)
@@ -155,9 +235,15 @@ public sealed class WatchPipelineBusyRetryTests : IDisposable
     /// <summary>The real executor behind a busy window; only the first <c>busyCalls</c> digests lose the lock.</summary>
     private sealed class BusyExecutor(IWatchDigestExecutor inner, int busyCalls) : IWatchDigestExecutor
     {
+        private int _busyThrough = busyCalls;
         private int _digestCalls;
 
         public int DigestCalls => Volatile.Read(ref _digestCalls);
+
+        public void BusyAgain(int calls) => _busyThrough = DigestCalls + calls;
+
+        /// <summary>The next digest fails for a reason other than a busy bank.</summary>
+        public bool FailNext { get; set; }
 
         public int SetAsideCalls { get; private set; }
 
@@ -166,9 +252,15 @@ public sealed class WatchPipelineBusyRetryTests : IDisposable
         public Task<WatchDigestOutcome> DigestAsync(string projectId, string watchPath, string filePath,
             WatchEventKind kind, string? oldPath, CancellationToken cancellationToken = default)
         {
-            if (Interlocked.Increment(ref _digestCalls) <= busyCalls)
+            if (Interlocked.Increment(ref _digestCalls) <= _busyThrough)
             {
                 throw new SqliteException("database is locked", 5);
+            }
+
+            if (FailNext)
+            {
+                FailNext = false;
+                throw new InvalidOperationException("poison");
             }
 
             return inner.DigestAsync(projectId, watchPath, filePath, kind, oldPath, cancellationToken);
@@ -189,59 +281,23 @@ public sealed class WatchPipelineBusyRetryTests : IDisposable
         }
     }
 
-    /// <summary>Loses the claim for the first <c>losingCalls</c> digests, as a second process would.</summary>
-    private sealed class LosingClaimExecutor(IWatchDigestExecutor inner, int losingCalls) : IWatchDigestExecutor
+    /// <summary>Loses the digest claim for the first N calls (of one path, if given), then delegates.</summary>
+    private sealed class LosingClaimExecutor(IWatchDigestExecutor inner, int losingCalls, string? onlyPath = null)
+        : IWatchDigestExecutor
     {
         private int _digestCalls;
 
         public int DigestCalls => Volatile.Read(ref _digestCalls);
 
+        public List<string?> SourcesSeen { get; } = [];
+
         public Task<WatchDigestOutcome> DigestAsync(string projectId, string watchPath, string filePath,
-            WatchEventKind kind, string? oldPath, CancellationToken cancellationToken = default) =>
-            Interlocked.Increment(ref _digestCalls) <= losingCalls
-                ? Task.FromResult(new WatchDigestOutcome(null, ClaimLost: true))
-                : inner.DigestAsync(projectId, watchPath, filePath, kind, oldPath, cancellationToken);
-
-        public Task<bool> WasSetAsideAsync(string projectId, string filePath,
-            CancellationToken cancellationToken = default) =>
-            inner.WasSetAsideAsync(projectId, filePath, cancellationToken);
-
-        public Task<bool> SetAsideAsync(string projectId, string filePath, DigestAttempt attempt,
-            CancellationToken cancellationToken = default) =>
-            inner.SetAsideAsync(projectId, filePath, attempt, cancellationToken);
-    }
-
-    /// <summary>
-    ///     Loses the claim for the first <c>losingCalls</c> digests, after doing the source cleanup a rename
-    ///     does before it can lose one; the caller asserts the cleanup is never repeated.
-    /// </summary>
-    private sealed class RenameLosingClaimExecutor(
-        IWatchDigestExecutor inner, FakeWatchMemoryStore memory, int losingCalls) : IWatchDigestExecutor
-    {
-        private int _digestCalls;
-
-        public List<string> SourcesSeen { get; } = [];
-
-        public async Task<WatchDigestOutcome> DigestAsync(string projectId, string watchPath, string filePath,
             WatchEventKind kind, string? oldPath, CancellationToken cancellationToken = default)
         {
-            if (oldPath is not null)
-            {
-                SourcesSeen.Add(oldPath);
-            }
-
-            if (Volatile.Read(ref _digestCalls) is var seen && seen < losingCalls)
-            {
-                Interlocked.Increment(ref _digestCalls);
-                if (oldPath is not null)
-                {
-                    await memory.DeleteSourcePathAsync(projectId, oldPath, cancellationToken);
-                }
-
-                return new WatchDigestOutcome(null, ClaimLost: true);
-            }
-
-            return await inner.DigestAsync(projectId, watchPath, filePath, kind, oldPath, cancellationToken);
+            SourcesSeen.Add(oldPath);
+            return (onlyPath is null || filePath == onlyPath) && Interlocked.Increment(ref _digestCalls) <= losingCalls
+                ? Task.FromResult(new WatchDigestOutcome(null, ClaimLost: true))
+                : inner.DigestAsync(projectId, watchPath, filePath, kind, oldPath, cancellationToken);
         }
 
         public Task<bool> WasSetAsideAsync(string projectId, string filePath,

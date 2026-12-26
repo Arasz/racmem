@@ -218,7 +218,7 @@ public class MemoryStorePortTests
             Task.FromResult<EntryMetadata?>(new EntryMetadata(0.5, null));
 
         public override Task<int> DeleteSourcePathAsync(string projectId, string path,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default, bool includeSubtree = true)
         {
             DeletedSourcePath = (projectId, path);
             return Task.FromResult(0);

@@ -42,7 +42,8 @@ public sealed partial class WatchCatchUp(
     internal bool IsScanning(string projectId, string path) => scanGuard.IsRunning(projectId, path);
 
     public void EnqueueInitialScan(string projectId, string path, CancellationToken cancellationToken = default) =>
-        LastScan = scanGuard.Run(projectId, path, ct => ScanCoreAsync(projectId, path, false, ct), cancellationToken);
+        LastScan = scanGuard.Run(projectId, path, ct => ScanCoreAsync(projectId, path, false, ct), cancellationToken,
+            full: true);
 
     /// <summary>Restart scan of an already-synced watch: queues only the files changed since their own fingerprint.</summary>
     public void EnqueueChangedFiles(string projectId, string path, CancellationToken cancellationToken = default) =>

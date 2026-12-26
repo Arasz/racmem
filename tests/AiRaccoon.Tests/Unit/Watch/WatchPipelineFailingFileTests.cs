@@ -1,5 +1,6 @@
 using AiRaccoon.Core.Ingestion;
 using AiRaccoon.Core.Watch;
+using AiRaccoon.Infrastructure.Sqlite;
 using AiRaccoon.Infrastructure.Watch;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -141,7 +142,8 @@ public sealed class WatchPipelineFailingFileTests : IDisposable
         await FailBetweenSuccessesAsync(bad, storage, 4);
 
         Status().SkippedCount.ShouldBe(0);
-        _stack.Store.PeekFingerprint(Project, bad).ShouldBeNull();
+        // A busy digest waits and lands later, so a fingerprint is fine; a set-aside stamp is not.
+        (_stack.Store.PeekFingerprint(Project, bad) ?? string.Empty).ShouldNotStartWith(MemorySql.SkippedFileHashPrefix);
     }
 
     [Fact]

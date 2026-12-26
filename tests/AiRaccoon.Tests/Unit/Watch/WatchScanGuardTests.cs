@@ -17,6 +17,146 @@ public sealed class WatchScanGuardTests
     /// <summary>Deadline for every wait in the racing test, so a lost race fails instead of hanging.</summary>
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFullScanRequest_TakesTheQueuedScansPlace(bool fullFirst)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var guard = new WatchScanGuard();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = await HoldTheSlotAsync(guard, "/holder", release.Task, ct);
+        var ran = new List<string>();
+        Func<CancellationToken, Task> Scan(string name) => _ =>
+        {
+            ran.Add(name);
+            return Task.CompletedTask;
+        };
+
+        var queued = guard.Run("acme", "/w", Scan("first"), ct, full: fullFirst);
+        var joined = guard.Run("acme", "/w", Scan("second"), ct, full: !fullFirst);
+        release.SetResult();
+        await Task.WhenAll(holder, queued, joined).WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        ran.ShouldBe([fullFirst ? "first" : "second"], "a queued full re-read is never traded for a changed-only one");
+    }
+
+    /// <summary>Starts a scan that runs until <paramref name="until" />, and returns once it has the slot.</summary>
+    private static async Task<Task> HoldTheSlotAsync(WatchScanGuard guard, string path, Task until,
+        CancellationToken cancellationToken)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scan = guard.Run("acme", path, async _ =>
+        {
+            entered.SetResult();
+            await until;
+        }, cancellationToken);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+        return scan;
+    }
+
+    [Fact]
+    public async Task FiveWatches_ScanOneAtATime()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var guard = new WatchScanGuard();
+        var gate = new Lock();
+        var (current, max, finished) = (0, 0, 0);
+
+        async Task Scan(CancellationToken token)
+        {
+            lock (gate)
+            {
+                max = Math.Max(max, ++current);
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(50), token);
+            lock (gate)
+            {
+                current--;
+                finished++;
+            }
+        }
+
+        var scans = Enumerable.Range(0, 5).Select(i => guard.Run("acme", $"/w{i}", Scan, ct)).ToArray();
+        await Task.WhenAll(scans).WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        max.ShouldBe(1);
+        finished.ShouldBe(5);
+    }
+
+    [Fact]
+    public async Task AQueuedScan_CountsAsRunning_AndASecondRequestJoinsIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var guard = new WatchScanGuard();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = await HoldTheSlotAsync(guard, "/running", release.Task, ct);
+
+        var queued = guard.Run("acme", "/queued", _ => Task.CompletedTask, ct);
+        var joined = guard.Run("acme", "/queued", _ => Task.CompletedTask, ct);
+
+        guard.IsRunning("acme", "/queued").ShouldBeTrue();
+        joined.ShouldBeSameAs(queued);
+        release.SetResult();
+        await Task.WhenAll(first, queued).WaitAsync(TimeSpan.FromSeconds(10), ct);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACancelledOrFailedScan_HandsTheSlotToTheNext(bool cancelWhileWaiting)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var guard = new WatchScanGuard();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waitingStarted = false;
+        var first = await HoldTheSlotAsync(guard, "/first", release.Task, ct);
+        var second = guard.Run("acme", "/second", _ =>
+        {
+            waitingStarted = true;
+            return Task.CompletedTask;
+        }, ct);
+
+        if (cancelWhileWaiting)
+        {
+            guard.Cancel("acme", "/second");
+            await Should.ThrowAsync<OperationCanceledException>(() => second.WaitAsync(TimeSpan.FromSeconds(10), ct));
+        }
+
+        var third = guard.Run("acme", "/third", _ => Task.CompletedTask, ct);
+        release.SetException(new InvalidOperationException("scan failed"));
+
+        await Should.ThrowAsync<InvalidOperationException>(() => first.WaitAsync(TimeSpan.FromSeconds(10), ct));
+        await third.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        if (!cancelWhileWaiting)
+        {
+            await second.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        }
+
+        waitingStarted.ShouldBe(!cancelWhileWaiting);
+    }
+
+    [Fact]
+    public async Task CancelOfTheRunningScan_ReleasesTheSlot()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var guard = new WatchScanGuard();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = guard.Run("acme", "/first", async token =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+        }, ct);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var second = guard.Run("acme", "/second", _ => Task.CompletedTask, ct);
+
+        guard.Cancel("acme", "/first");
+
+        await Should.ThrowAsync<OperationCanceledException>(() => first.WaitAsync(TimeSpan.FromSeconds(10), ct));
+        await second.WaitAsync(TimeSpan.FromSeconds(10), ct);
+    }
+
     [Fact]
     public async Task Run_SameWatchTwiceWhileTheFirstIsRunning_StartsOneScan()
     {
@@ -144,17 +284,19 @@ public sealed class WatchScanGuardTests
             enteredA.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, ct);
         }, TestContext.Current.CancellationToken);
+        // Which queued scan the slot goes to is not ordered, so A takes it before B asks.
+        await enteredA.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         var scanB = guard.Run(Project, dirB.Path, async ct =>
         {
             tokenB = ct;
             enteredB.TrySetResult();
             await gateB.Task.WaitAsync(ct);
         }, TestContext.Current.CancellationToken);
-        await Task.WhenAll(enteredA.Task, enteredB.Task).WaitAsync(TestContext.Current.CancellationToken);
 
         guard.Cancel(Project, dirA.Path);
         await Should.ThrowAsync<OperationCanceledException>(() => scanA);
 
+        await enteredB.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         tokenA.IsCancellationRequested.ShouldBeTrue();
         tokenB.IsCancellationRequested.ShouldBeFalse();
 
