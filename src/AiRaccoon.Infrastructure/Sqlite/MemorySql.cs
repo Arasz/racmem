@@ -361,8 +361,15 @@ internal static class MemorySql
 
     /// <summary>Bank-wide (not project-scoped) pending rows — the migration relay's own drain, distinct from the per-project embed_deferred_entries path.</summary>
     public const string SelectAllPendingForEmbed =
-        "SELECT id AS Id, value AS Value, COALESCE(source_file, path) AS Source FROM entries " +
-        "WHERE embed_state = 'pending' AND embed_attempts < 3 ORDER BY id LIMIT @limit";
+        "SELECT id AS Id, value AS Value, COALESCE(source_file, path) AS Source, project_id AS ProjectId " +
+        "FROM entries INDEXED BY idx_entries_embed_state " +
+        "WHERE embed_state = 'pending' AND embed_attempts < 3 ORDER BY project_id, id LIMIT @limit";
+
+    /// <summary><see cref="SelectAllPendingForEmbed" /> restricted to the projects after <c>@after</c>.</summary>
+    public const string SelectPendingForEmbedAfterProject =
+        "SELECT id AS Id, value AS Value, COALESCE(source_file, path) AS Source, project_id AS ProjectId " +
+        "FROM entries INDEXED BY idx_entries_embed_state " +
+        "WHERE embed_state = 'pending' AND embed_attempts < 3 AND project_id > @after ORDER BY project_id, id LIMIT @limit";
 
     /// <summary>Counts one failed embed attempt on a memory row and returns the new count.</summary>
     public const string IncrementEmbedAttempts =
@@ -415,9 +422,17 @@ internal static class MemorySql
     ///     quarantined poison row is never re-selected.
     /// </summary>
     public const string SelectAllPendingCodeForEmbed =
-        "SELECT id AS Id, value AS Value, path AS Path, source_file AS SourceFile FROM code_entries " +
+        "SELECT id AS Id, value AS Value, path AS Path, source_file AS SourceFile, project_id AS ProjectId " +
+        "FROM code_entries INDEXED BY idx_code_entries_embed_state " +
         "WHERE embed_state = 'pending' AND embed_attempts < 3 " +
-        "ORDER BY id LIMIT @limit";
+        "ORDER BY project_id, id LIMIT @limit";
+
+    /// <summary><see cref="SelectAllPendingCodeForEmbed" /> restricted to the projects after <c>@after</c>.</summary>
+    public const string SelectPendingCodeForEmbedAfterProject =
+        "SELECT id AS Id, value AS Value, path AS Path, source_file AS SourceFile, project_id AS ProjectId " +
+        "FROM code_entries INDEXED BY idx_code_entries_embed_state " +
+        "WHERE embed_state = 'pending' AND embed_attempts < 3 AND project_id > @after " +
+        "ORDER BY project_id, id LIMIT @limit";
 
     /// <summary>
     ///     Fills the embedding column and flips embed_state — fires vec_code_au, which writes the row into vec_code.

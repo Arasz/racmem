@@ -518,6 +518,118 @@ public sealed class MaintenanceTurnsTests : IDisposable
         _telemetry.Worked.ShouldBe(["maintenance.poll"]);
     }
 
+    [RetryFact]
+    public async Task AJobWhoseBankDoesNotOpen_WarnsAndWaits()
+    {
+        var job = new FakeJob("closed");
+        var broken = BrokenFactory(out var opens);
+        var topic = new MaintenanceJobTurn(broken, Runner(), [job], _jobRequests, _embeds, _time, _recorder,
+            _telemetry, new FakeLogger<MaintenanceJobTurn>(_logger.Collector), _admission).CreateTopic();
+        var openedAt = new List<int>();
+
+        for (var second = 0; second < 120; second += 15)
+        {
+            var before = opens();
+            await CheckAsync(job);
+            await topic.RunOneAsync(TestContext.Current.CancellationToken);
+            if (opens() > before)
+            {
+                openedAt.Add(second);
+            }
+
+            _time.Advance(TimeSpan.FromSeconds(15));
+        }
+
+        openedAt.ShouldBe([0, 15, 45, 105]);
+        AssertWarnedWithoutError(4);
+    }
+
+    [RetryFact]
+    public async Task AMigrationWhoseBankDoesNotOpen_WarnsAndWaits()
+    {
+        var broken = BrokenFactory(out var opens);
+        var topic = new ModelMigrationTurn(broken, Runner(), [new FakeJob(ModelMigrationJob.JobName)], _migrations,
+            _time, _recorder, _telemetry, new FakeLogger<ModelMigrationTurn>(_logger.Collector), _admission)
+            .CreateTopic();
+        var openedAt = new List<int>();
+
+        for (var second = 0; second < 120; second += 15)
+        {
+            var before = opens();
+            _migrations.TryEnqueue(new ModelMigrationRequest());
+            await topic.RunOneAsync(TestContext.Current.CancellationToken);
+            if (opens() > before)
+            {
+                openedAt.Add(second);
+            }
+
+            _time.Advance(TimeSpan.FromSeconds(15));
+        }
+
+        openedAt.ShouldBe([0, 15, 45, 105]);
+        AssertWarnedWithoutError(4);
+    }
+
+    [RetryFact]
+    public async Task ACheckWhoseBankDoesNotOpen_WarnsEachTickWithoutAnError()
+    {
+        var broken = BrokenFactory(out var opens);
+        var topic = new MaintenanceCheckTurn(broken, Runner(), [new FakeJob("closed")], _checks, _jobRequests,
+            _migrations, _time, _recorder, _telemetry, new FakeLogger<MaintenanceCheckTurn>(_logger.Collector))
+            .CreateTopic();
+
+        for (var tick = 0; tick < 4; tick++)
+        {
+            _checks.TryEnqueue(new MaintenanceCheckRequest());
+            // Bounded: a topic that retries puts the request back and runs it again.
+            for (var turn = 0; turn < 5 && await topic.RunOneAsync(TestContext.Current.CancellationToken); turn++)
+            {
+            }
+
+            _time.Advance(TimeSpan.FromSeconds(15));
+        }
+
+        opens().ShouldBe(4);
+        AssertWarnedWithoutError(4);
+    }
+
+    [RetryFact]
+    public async Task AJobThatCreatedWork_ButWasNotStamped_QueuesTheEmbedDrain()
+    {
+        var creating = new FakeJob("creating") { CreatesWork = true };
+        await CheckAsync(creating);
+        await using (var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken))
+        {
+            await connection.ExecuteAsync(
+                "CREATE TRIGGER no_stamp BEFORE INSERT ON maintenance_jobs BEGIN SELECT RAISE(ABORT, 'no stamp'); END");
+        }
+
+        await JobTopic(creating).RunOneAsync(TestContext.Current.CancellationToken);
+
+        _logger.Collector.GetSnapshot().ShouldContain(r => r.Id.Id == 547);
+        _embeds.DrainUpTo(10).Select(r => r.Corpus).ShouldBe([EmbedCorpus.Memory, EmbedCorpus.Code]);
+    }
+
+    private static ISqliteConnectionFactory BrokenFactory(out Func<int> opens)
+    {
+        var count = 0;
+        var factory = Substitute.For<ISqliteConnectionFactory>();
+        factory.OpenBankAsync(Arg.Any<CancellationToken>()).Returns<Task<SqliteConnection>>(_ =>
+        {
+            count++;
+            throw new InvalidOperationException("no bank");
+        });
+        opens = () => count;
+        return factory;
+    }
+
+    private void AssertWarnedWithoutError(int warnings)
+    {
+        var records = _logger.Collector.GetSnapshot();
+        records.Count(r => r.Level == Microsoft.Extensions.Logging.LogLevel.Warning).ShouldBe(warnings);
+        records.ShouldNotContain(r => r.Level >= Microsoft.Extensions.Logging.LogLevel.Error);
+    }
+
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private static IEventPump<T> Pump<T>(int capacity) =>
@@ -542,7 +654,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
     }
 
     private MaintenanceJobRunner Runner() =>
-        new(_time, _recorder, NullLogger<MaintenanceJobRunner>.Instance, _delays);
+        new(_time, _recorder, new FakeLogger<MaintenanceJobRunner>(_logger.Collector), _delays);
 
     private MaintenanceCheckTurn CheckTurn(params IMaintenanceJob[] jobs) =>
         new(_factory, Runner(), jobs, _checks, _jobRequests, _migrations, _time, _recorder, _telemetry,
