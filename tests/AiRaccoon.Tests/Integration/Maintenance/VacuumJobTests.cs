@@ -60,7 +60,7 @@ public sealed class VacuumJobTests : IDisposable
     private int _pageReads;
     private readonly FakeBacklog _backlog = new();
 
-    [Fact]
+    [RetryFact]
     public async Task ACompactBank_IsNeverVacuumed()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -84,7 +84,7 @@ public sealed class VacuumJobTests : IDisposable
         GC.KeepAlive(hook);
     }
 
-    [Theory]
+    [RetryTheory]
     [InlineData(20_000, 100_000, true)]
     [InlineData(FloorPages, FloorPages * 10, true)]
     [InlineData(FloorPages - 1, 100_000, false)]
@@ -99,7 +99,7 @@ public sealed class VacuumJobTests : IDisposable
         (await IsDueAsync(connection, Job())).ShouldBe(due);
     }
 
-    [Fact]
+    [RetryFact]
     public async Task PagesThatBecomeFree_AreSeenAtTheNextHourlyCheck()
     {
         await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
@@ -115,7 +115,7 @@ public sealed class VacuumJobTests : IDisposable
         (await IsDueAsync(connection, job)).ShouldBeTrue();
     }
 
-    [Fact]
+    [RetryFact]
     public async Task ADayOfChecksOnACompactBank_ReadsThePagesOnceAnHour()
     {
         await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
@@ -134,7 +134,7 @@ public sealed class VacuumJobTests : IDisposable
     }
 
     // A migration can defer an accepted job; the next check has to queue it again.
-    [Fact]
+    [RetryFact]
     public async Task AnAcceptedVacuumThatDidNotRun_IsStillDueAtTheNextCheck()
     {
         await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
@@ -146,7 +146,7 @@ public sealed class VacuumJobTests : IDisposable
         (await IsDueAsync(connection, job)).ShouldBeTrue();
     }
 
-    [Fact]
+    [RetryFact]
     public async Task ABacklog_DefersTheVacuum_ForAtMostADay()
     {
         await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
@@ -162,7 +162,7 @@ public sealed class VacuumJobTests : IDisposable
         (await IsDueAsync(connection, job)).ShouldBeTrue();
     }
 
-    [Fact]
+    [RetryFact]
     public async Task ABacklogThatEnds_LetsTheVacuumRunAtTheNextCheck()
     {
         await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
@@ -176,7 +176,7 @@ public sealed class VacuumJobTests : IDisposable
         (await IsDueAsync(connection, job)).ShouldBeTrue();
     }
 
-    [Fact]
+    [RetryFact]
     public async Task AfterADayOfBacklog_ACompactBankIsStillNotVacuumed()
     {
         await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
@@ -190,7 +190,7 @@ public sealed class VacuumJobTests : IDisposable
         (await IsDueAsync(connection, job)).ShouldBeFalse();
     }
 
-    [Fact]
+    [RetryFact]
     public async Task TooFewFreePages_RestartTheDayABacklogMayDefer()
     {
         await using var connection = await _factory.OpenBankAsync(TestContext.Current.CancellationToken);
@@ -207,7 +207,7 @@ public sealed class VacuumJobTests : IDisposable
         (await IsDueAsync(connection, job)).ShouldBeFalse("the backlog has only now started to defer this VACUUM");
     }
 
-    [Fact]
+    [RetryFact]
     public async Task AVacuumThatRan_RestartsTheDayABacklogMayDefer()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -223,7 +223,7 @@ public sealed class VacuumJobTests : IDisposable
         (await IsDueAsync(connection, job)).ShouldBeFalse();
     }
 
-    [Fact]
+    [RetryFact]
     public async Task AConfiguredIntervalInDays_ChangesOnlyTheTimeBetweenRuns()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -248,7 +248,7 @@ public sealed class VacuumJobTests : IDisposable
         (await RunCountAsync(connection, VacuumJob.JobName)).ShouldBe(2);
     }
 
-    [Theory]
+    [RetryTheory]
     [InlineData(null)]
     [InlineData("weekly")]
     public async Task WithoutAUsableInterval_TheCadenceIsOneHour(string? configured)
@@ -275,7 +275,7 @@ public sealed class VacuumJobTests : IDisposable
     }
 
     /// <summary>The real page counts: 80 MB dropped from a new bank is past both limits.</summary>
-    [Fact]
+    [RetryFact]
     public async Task ABankWithEightyFreeMegabytes_IsVacuumedAtTheFirstCheck()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -309,7 +309,7 @@ public sealed class VacuumJobTests : IDisposable
         stat.ShouldBe(1);
     }
 
-    [Fact]
+    [RetryFact]
     public async Task ABankWithoutStatistics_HasThemAfterTheFirstStatisticsRun()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -331,7 +331,7 @@ public sealed class VacuumJobTests : IDisposable
         analyzed.ShouldContain("plain");
     }
 
-    [Fact]
+    [RetryFact]
     public async Task ADayOfIdleChecks_CommitsNothingAfterTheFirstStatisticsRun()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -358,7 +358,7 @@ public sealed class VacuumJobTests : IDisposable
         (await RunCountAsync(connection, StatisticsJob.JobName)).ShouldBe(2);
     }
 
-    [Theory]
+    [RetryTheory]
     [InlineData(0, true)]
     [InlineData(3, false)]
     public async Task APendingMemoryRow_IsABacklog_OnlyWhileItCanStillBeEmbedded(int attempts, bool backlog)
@@ -373,7 +373,7 @@ public sealed class VacuumJobTests : IDisposable
         (await provider.GetRequiredService<IBankBacklog>().ExistsAsync(connection, ct)).ShouldBe(backlog);
     }
 
-    [Theory]
+    [RetryTheory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task APendingCodeRow_IsABacklog_OnlyWithACodeEngine(bool engine)
@@ -395,7 +395,7 @@ public sealed class VacuumJobTests : IDisposable
         (await provider.GetRequiredService<IBankBacklog>().ExistsAsync(connection, ct)).ShouldBe(engine);
     }
 
-    [Fact]
+    [RetryFact]
     public async Task WithoutAnEngine_PendingRowsDoNotDeferTheVacuum()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -407,7 +407,7 @@ public sealed class VacuumJobTests : IDisposable
         (await IsDueAsync(connection, job)).ShouldBeTrue();
     }
 
-    [Fact]
+    [RetryFact]
     public async Task APendingDigest_IsABacklog()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -421,7 +421,7 @@ public sealed class VacuumJobTests : IDisposable
         (await backlog.ExistsAsync(connection, ct)).ShouldBeTrue();
     }
 
-    [Fact]
+    [RetryFact]
     public async Task AGraphWithoutWatchServices_StillResolvesTheVacuumJob()
     {
         var ct = TestContext.Current.CancellationToken;

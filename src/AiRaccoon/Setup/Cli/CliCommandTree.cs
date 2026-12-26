@@ -716,7 +716,7 @@ internal static class CliCommandTree
             new Command("interval", "WAL checkpoint cadence in minutes; positive integer, default 60")
                 { new Argument<string>("minutes") { HelpName = "minutes" } },
             new Command("vacuum-interval",
-                    "Days between VACUUM and ANALYZE runs, which also need 10% and 64 MB of free pages; positive integer, default every hour")
+                    "Days between VACUUM runs, which need 10% and 64 MB free; positive integer, default every hour")
                 { new Argument<string>("days") { HelpName = "days" } },
             new Command("embed-rows-per-run",
                     $"Embed drain rows per pass, both corpora; {BankMaintenanceConfigKeys.MinEmbedRowsPerRun} to {BankMaintenanceConfigKeys.MaxEmbedRowsPerRun}, default {BankMaintenanceConfigKeys.DefaultEmbedRowsPerRun}")
