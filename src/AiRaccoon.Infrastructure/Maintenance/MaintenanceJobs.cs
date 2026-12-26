@@ -28,9 +28,8 @@ public static class MaintenanceJobDefaults
 public sealed record PageCounts(long Free, long Total, long PageSize);
 
 /// <summary>
-///     VACUUM + ANALYZE. Converted from the hosted service's own timer (ADR-0070). An explicitly
-///     configured <c>maintenance.vacuum-interval-days</c> still wins over the default
-///     <see cref="BankMaintenanceConfigKeys.DefaultVacuumInterval" />.
+///     VACUUM + ANALYZE, due when the interval is over and <see cref="MayRunAsync" /> agrees.
+///     <c>maintenance.vacuum-interval-days</c> replaces <see cref="BankMaintenanceConfigKeys.DefaultVacuumInterval" />.
 /// </summary>
 public sealed class VacuumJob(
     TimeProvider timeProvider,

@@ -27,6 +27,8 @@ Class: `VacuumJobTests` (filter `FullyQualifiedName~VacuumJobTests`). Green for 
 
 ## Notes
 
+- ac1, ac6: "admission never closes" is proven indirectly. No due job means no job request, and only a job turn closes
+  the lane.
 - ac7: on this SQLite version `PRAGMA optimize` without the mask still analyzes tables that have an index without
   statistics, so an assertion on `entries` stays green. The test asserts on a table with no index.
 - ac4: the plan expects 24 commits; the test counts commits after the first check, so the mutation gives 23.

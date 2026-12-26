@@ -428,6 +428,9 @@ public sealed class VacuumJobTests : IDisposable
         await using var provider = Services(services => services.RemoveAll<IWatchPipeline>());
         await using var connection = await provider.GetRequiredService<ISqliteConnectionFactory>().OpenBankAsync(ct);
 
+        var jobs = provider.GetRequiredService<IReadOnlyList<IMaintenanceJob>>();
+        jobs.ShouldContain(job => job is StatisticsJob);
+        await Runner().FindDueAsync(connection, [jobs.OfType<VacuumJob>().Single()], ct);
         (await provider.GetRequiredService<IBankBacklog>().ExistsAsync(connection, ct)).ShouldBeFalse();
     }
 
