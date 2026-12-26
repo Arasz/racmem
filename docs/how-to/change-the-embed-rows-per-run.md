@@ -86,7 +86,7 @@ racmem settings maintenance store list
 
 ```
 checkpoint interval: 60 min
-vacuum interval: 4 hours
+vacuum interval: 1 hour
 embed rows per run: 128
 db file: 368.0 KB
 wal: 32.2 KB

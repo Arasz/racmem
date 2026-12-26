@@ -22,8 +22,8 @@ public sealed class BankMaintenanceConfigKeysTests
             .Subcommands.Single(c => c.Name == "store")
             .Subcommands.Single(c => c.Name == "vacuum-interval").Description;
 
-        help.ShouldNotBeNull().ShouldEndWith(
-            $"default every {BankMaintenanceConfigKeys.DefaultVacuumInterval.TotalHours} hours");
+        help.ShouldNotBeNull().ShouldContain("free");
+        help.ShouldEndWith("default every hour");
     }
 
     [Fact]
@@ -36,10 +36,10 @@ public sealed class BankMaintenanceConfigKeysTests
     }
 
     [Fact]
-    public void Defaults_Are60Minutes_And4Hours()
+    public void Defaults_Are60Minutes_And1Hour()
     {
         BankMaintenanceConfigKeys.DefaultCheckpointIntervalMinutes.ShouldBe(60);
-        BankMaintenanceConfigKeys.DefaultVacuumInterval.ShouldBe(TimeSpan.FromHours(4));
+        BankMaintenanceConfigKeys.DefaultVacuumInterval.ShouldBe(TimeSpan.FromHours(1));
     }
 
     [Theory]

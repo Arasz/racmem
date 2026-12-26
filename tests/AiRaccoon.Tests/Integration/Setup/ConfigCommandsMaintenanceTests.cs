@@ -156,7 +156,7 @@ public class ConfigCommandsMaintenanceTests : IDisposable
 
         exit.ShouldBe(0);
         outp.ShouldContain("checkpoint interval: 60 min");
-        outp.ShouldContain("vacuum interval: 4 hours");
+        outp.ShouldContain("vacuum interval: 1 hour\n");
     }
 
     [RetryFact]
@@ -168,7 +168,7 @@ public class ConfigCommandsMaintenanceTests : IDisposable
         var (exit, outp, _) = await Run(["settings", "maintenance", "store", "list"], store);
 
         exit.ShouldBe(0);
-        outp.ShouldContain("vacuum interval: 4 hours");
+        outp.ShouldContain("vacuum interval: 1 hour\n");
     }
 
     [RetryFact]

@@ -137,16 +137,32 @@ Feature: All background work goes through a two-lane executor
 
   Rule: A maintenance job runs as one request at a time
 
-    # Replaced by ADR-0174 amendment 2026-12-25 item 6, planned in slice S5: hourly check, run only with free pages.
-    Scenario: The default vacuum cadence elapses
-      Given no configured vacuum interval and 4 hours have passed since the last regular vacuum
-      When lane 2 takes the maintenance request
+    Scenario: The default vacuum cadence elapses on a bank with free pages
+      Given no configured vacuum interval, 1 hour has passed since the last regular vacuum
+      And at least 10 percent of the pages and at least 64 MB are free
+      When lane 2 runs the maintenance check
+      Then the vacuum runs once
+
+    Scenario: A compact bank is not vacuumed
+      Given fewer than 10 percent of the pages or fewer than 64 MB are free
+      When lane 2 runs the maintenance checks of 25 hours
+      Then no vacuum turn is due
+      And the checks write nothing to the bank
+
+    Scenario: A backlog defers the vacuum for at most 24 hours
+      Given enough pages are free and a digest or embed backlog waits
+      When the backlog has deferred the vacuum for 24 hours
       Then the vacuum runs once
 
     Scenario: The operator configured a longer vacuum interval
       Given a vacuum interval of 1 day and 4 hours have passed since the last regular vacuum
       When lane 2 checks whether the vacuum is due
       Then no vacuum turn is due
+
+    Scenario: A bank that needs no vacuum gets statistics once a day
+      Given a bank with rows and no planner statistics
+      When the daily statistics job runs
+      Then the planner statistics include its tables
 
     Scenario: A job that closes lane 1 meets a migration turn
       Given lane 1 runs a model migration turn
