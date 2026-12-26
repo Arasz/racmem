@@ -130,6 +130,37 @@ public sealed class WatchPipelineBusyRetryTests : IDisposable
         recorder.Failures.ShouldBe(0, "contention is not a fault");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheBusyWait_StartsAgain_AfterAFailureOrARemovedWatch(bool removed)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var file = await WriteAsync("busy.md");
+        var executor = new BusyExecutor(_stack.Executor, busyCalls: 2);
+        var pipeline = Pipeline(executor, _stack.RetryPolicy);
+        await TickAsync(pipeline, file, ct);
+        await TickOnlyAsync(pipeline, ct);
+        if (removed)
+        {
+            pipeline.UnregisterWatch(Project, _dir.Path);
+            pipeline.RegisterWatch(Project, _dir.Path);
+        }
+        else
+        {
+            executor.FailNext = true;
+            await TickOnlyAsync(pipeline, ct);
+        }
+
+        executor.BusyAgain(1);
+        await TickAsync(pipeline, file, ct);
+        var calls = executor.DigestCalls;
+        _stack.Time.Advance(TimeSpan.FromSeconds(1));
+        await pipeline.TickOnceAsync(ct);
+
+        executor.DigestCalls.ShouldBe(calls + 1, "the next busy wait is 1 s again");
+    }
+
     /// <summary>A rename is two marks, so a retry of its destination never replays the source's removal.</summary>
     [Fact]
     public async Task Rename_ThatLosesTheClaimRepeatedly_DeletesItsSourceOnlyOnce()
@@ -211,6 +242,9 @@ public sealed class WatchPipelineBusyRetryTests : IDisposable
 
         public void BusyAgain(int calls) => _busyThrough = DigestCalls + calls;
 
+        /// <summary>The next digest fails for a reason other than a busy bank.</summary>
+        public bool FailNext { get; set; }
+
         public int SetAsideCalls { get; private set; }
 
         public int WasSetAsideCalls { get; private set; }
@@ -221,6 +255,12 @@ public sealed class WatchPipelineBusyRetryTests : IDisposable
             if (Interlocked.Increment(ref _digestCalls) <= _busyThrough)
             {
                 throw new SqliteException("database is locked", 5);
+            }
+
+            if (FailNext)
+            {
+                FailNext = false;
+                throw new InvalidOperationException("poison");
             }
 
             return inner.DigestAsync(projectId, watchPath, filePath, kind, oldPath, cancellationToken);

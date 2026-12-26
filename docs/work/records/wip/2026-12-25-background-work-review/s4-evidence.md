@@ -5,13 +5,14 @@ The named tests of ac3 and ac2 are in `WatchPipelineDigestLimitTests` and `Watch
 plan filter `~WatchPipelineTests` does not select them; use `~WatchPipeline`.
 
 `WatchDigestConcurrencyTests` repeats busy ac1 (a real write lock held through four attempts), ac2 and the
-directory case on a real bank. Those three were added after the code, so they have no red run.
+directory case on a real bank. Run on the base commit `2886b095` (the `HasPendingDigests` lines removed, as
+the base has no such member), ac1 and ac2 fail and the two "moved away" tests pass.
 
 A drain of one watch took 2.0 s for 4,000 paths and 49 s for 20,000 when each tick looked up every pending
 path again. With the cached lookup it took 0.24 s and 4.1 s.
 
-Green for every row: `--filter-class '*Watch*' '*BackgroundWorkGate*' '*Feature*'`, 803 total, 0 failed,
-798 passed, 5 skipped (none of them is an S4 test). Linux skips the case-only rename tests.
+Green for every row: `--filter-class '*Watch*' '*BackgroundWorkGate*' '*Feature*'`, 832 total, 0 failed,
+827 passed (with `*GateCoverage*`, `*RetrySurface*`, `*LoggerMessage*`), 5 skipped (none of them is an S4 test). Linux skips the case-only rename tests.
 
 ## Acceptance criteria
 
@@ -41,6 +42,26 @@ Green for every row: `--filter-class '*Watch*' '*BackgroundWorkGate*' '*Feature*
 | A failed limit lookup loses paths | Old code | `ALimitLookupThatFails_KeepsThePaths` | `Calls.Count should be 3 but was 0` | passed |
 | VACUUM starts inside a flood | `HasPendingDigests` returns false | `HasPendingDigests_CountsQueuedPendingAndRunning` | `HasPendingDigests should be True but was False` | passed |
 | A requeue replaces a newer event | The requeued event wins | `ARequeue_DoesNotReplaceANewerPendingEvent` | `OldPath should be .../foo.md but was null` | passed |
+
+## Review findings of #1062
+
+| Finding | Mutation | Test | Red output | Green output |
+|---|---|---|---|---|
+| busy ac1 on a real bank | Base code | `ALongLock_IsRequeued_AndTheFileIsIndexed` | `v2body count should be greater than 0 but was 0` | passed |
+| busy ac2 on a real bank | Base code | `ARenameThenAnEdit_LeavesOnlyTheNewPath` | `v1body count should be 0 but was 1` | passed |
+| A moved directory, made again, keeps the old rows | Head before the fix | `ADirectoryMovedAwayAndMadeAgain_LosesTheRowsOfTheMovedFiles` | `movedbody count should be 0 but was 1` | passed |
+| A renamed file replaced by a directory keeps its rows | Head before the fix | `AFileRenamedAndReplacedByADirectory_LosesItsRows` | `v1body count should be 0 but was 1` | passed |
+| A full re-scan joins a queued changed-only scan | Head before the fix | `AFullScanRequest_TakesTheQueuedScansPlace`, `AFullScan_AskedWhileAChangedOnlyScanWaits_StillReadsEveryFile` | `ran should be ["second"] but was ["first"]`; `HasPendingDigests should be True but was False` | passed |
+| The lost-claim test depended on one clock step | A second clock advance in the test | `EveryClaimLost_WaitsForTheClock` | `Calls.Count should be 70 but was 140` | passed, one advance |
+| Busy count kept after a removed watch | Keep `_busyAttempts` in `UnregisterWatch` | `TheBusyWait_StartsAgain_AfterAFailureOrARemovedWatch(removed: True)` | `DigestCalls should be 4 but was 3` | passed |
+| Busy count kept after another failure | No `ForgetBusy` on failure | the same test, `removed: False` | `DigestCalls should be 5 but was 4` | passed |
+| An edited waiting path loses its place | `Put` gives a new order | `AnEditedWaitingPath_KeepsItsPlace` | `Calls should contain .../f0064.md` | passed |
+
+## Known limit
+
+`IsCaseRename` asks for the OS, not the volume. On a case-sensitive macOS volume, a rename `foo` to `Foo` and
+a new `foo` in the same tick fold into one entry, and the new `foo` is not digested until it changes again or a
+scan runs. A test needs a case-sensitive volume, so this slice does not fix it.
 
 ## Tests changed because the ruling changed
 

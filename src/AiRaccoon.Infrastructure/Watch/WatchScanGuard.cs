@@ -25,7 +25,7 @@ public sealed class WatchScanGuard : IWatchScanGuard
     ///     case the caller joins the running scan's task. The scan always runs off-thread (async).
     /// </summary>
     public Task Run(string projectId, string path, Func<CancellationToken, Task> scan,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool full = false)
     {
         var key = new WatchKey(projectId, IngestPath.Normalize(path));
         Entry entry;
@@ -34,11 +34,21 @@ public sealed class WatchScanGuard : IWatchScanGuard
             if (_entries.TryGetValue(key, out var running))
             {
                 SkippedScans++;
+                if (full && running is { Full: false, Started: false })
+                {
+                    running.Scan = scan;
+                    running.Full = true;
+                }
+
                 return running.Completion.Task;
             }
 
             entry = new Entry(CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
-                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+            {
+                Scan = scan,
+                Full = full
+            };
             _entries[key] = entry;
             StartedScans++;
         }
@@ -47,7 +57,7 @@ public sealed class WatchScanGuard : IWatchScanGuard
         {
             try
             {
-                await RunInSlotAsync(scan, entry.Cts.Token);
+                await RunInSlotAsync(entry);
             }
             catch (OperationCanceledException) when (entry.Cts.IsCancellationRequested)
             {
@@ -67,11 +77,19 @@ public sealed class WatchScanGuard : IWatchScanGuard
     }
 
     /// <summary>A scan waits here for its turn; a cancelled wait never starts it.</summary>
-    private async Task RunInSlotAsync(Func<CancellationToken, Task> scan, CancellationToken cancellationToken)
+    private async Task RunInSlotAsync(Entry entry)
     {
+        var cancellationToken = entry.Cts.Token;
         await _slot.WaitAsync(cancellationToken);
         try
         {
+            Func<CancellationToken, Task> scan;
+            lock (_gate)
+            {
+                entry.Started = true;
+                scan = entry.Scan;
+            }
+
             await scan(cancellationToken);
         }
         finally
@@ -153,5 +171,12 @@ public sealed class WatchScanGuard : IWatchScanGuard
         public CancellationTokenSource Cts { get; } = cts;
 
         public TaskCompletionSource Completion { get; } = completion;
+
+        /// <summary>What runs when the slot comes; a full request replaces a queued changed-only one.</summary>
+        public required Func<CancellationToken, Task> Scan { get; set; }
+
+        public bool Full { get; set; }
+
+        public bool Started { get; set; }
     }
 }

@@ -427,6 +427,56 @@ public sealed class WatchDigestConcurrencyTests
         pipeline.HasPendingDigests.ShouldBeFalse();
     }
 
+    [RetryFact]
+    public async Task ADirectoryMovedAwayAndMadeAgain_LosesTheRowsOfTheMovedFiles()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var bank = new Bank("digest-moved-dir");
+        var process = bank.TestProcess();
+        await bank.SeedAsync(process, $"{Sentinel} v1body", token);
+        var (pipeline, _, _) = bank.Pipeline(process);
+        var oldDir = Path.Combine(bank.WatchDir, "old");
+        var newDir = Path.Combine(bank.WatchDir, "new");
+        Directory.CreateDirectory(oldDir);
+        var moved = Path.Combine(oldDir, "c.md");
+        await File.WriteAllTextAsync(moved, $"{Sentinel} movedbody", token);
+        pipeline.Enqueue(new WatchEvent(Project, moved, WatchEventKind.Created));
+        await pipeline.TickOnceAsync(token);
+        (await bank.CountEntriesAsync(process, "movedbody", token, path: moved)).ShouldBeGreaterThan(0);
+        Directory.Move(oldDir, newDir);
+        Directory.CreateDirectory(oldDir);
+        var fresh = Path.Combine(oldDir, "d.md");
+        await File.WriteAllTextAsync(fresh, $"{Sentinel} freshbody", token);
+
+        pipeline.Enqueue(new WatchEvent(Project, newDir, WatchEventKind.Renamed, oldDir));
+        pipeline.Enqueue(new WatchEvent(Project, oldDir, WatchEventKind.Created));
+        pipeline.Enqueue(new WatchEvent(Project, fresh, WatchEventKind.Created));
+        await pipeline.TickOnceAsync(token);
+
+        (await bank.CountEntriesAsync(process, "movedbody", token, path: moved)).ShouldBe(0, "c.md moved away");
+        (await bank.CountEntriesAsync(process, "freshbody", token, path: fresh))
+            .ShouldBeGreaterThan(0, "a file made in the new directory keeps its rows");
+    }
+
+    [RetryFact]
+    public async Task AFileRenamedAndReplacedByADirectory_LosesItsRows()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var bank = new Bank("digest-file-to-dir");
+        var process = bank.TestProcess();
+        await bank.SeedAsync(process, $"{Sentinel} v1body", token);
+        var (pipeline, _, _) = bank.Pipeline(process);
+        var renamed = Path.Combine(bank.WatchDir, "b.md");
+        File.Move(bank.FilePath, renamed);
+        Directory.CreateDirectory(bank.FilePath);
+
+        pipeline.Enqueue(new WatchEvent(Project, renamed, WatchEventKind.Renamed, bank.FilePath));
+        pipeline.Enqueue(new WatchEvent(Project, bank.FilePath, WatchEventKind.Created));
+        await pipeline.TickOnceAsync(token);
+
+        (await bank.CountEntriesAsync(process, "v1body", token)).ShouldBe(0, "a.md is a directory now");
+    }
+
     /// <summary>One bank + watched dir; every <see cref="Process"/> is an independent connection stack over it.</summary>
     private sealed class Bank : IDisposable
     {

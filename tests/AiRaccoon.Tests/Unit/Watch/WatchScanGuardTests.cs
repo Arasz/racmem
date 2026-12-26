@@ -17,6 +17,30 @@ public sealed class WatchScanGuardTests
     /// <summary>Deadline for every wait in the racing test, so a lost race fails instead of hanging.</summary>
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFullScanRequest_TakesTheQueuedScansPlace(bool fullFirst)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var guard = new WatchScanGuard();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = await HoldTheSlotAsync(guard, "/holder", release.Task, ct);
+        var ran = new List<string>();
+        Func<CancellationToken, Task> Scan(string name) => _ =>
+        {
+            ran.Add(name);
+            return Task.CompletedTask;
+        };
+
+        var queued = guard.Run("acme", "/w", Scan("first"), ct, full: fullFirst);
+        var joined = guard.Run("acme", "/w", Scan("second"), ct, full: !fullFirst);
+        release.SetResult();
+        await Task.WhenAll(holder, queued, joined).WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        ran.ShouldBe([fullFirst ? "first" : "second"], "a queued full re-read is never traded for a changed-only one");
+    }
+
     /// <summary>Starts a scan that runs until <paramref name="until" />, and returns once it has the slot.</summary>
     private static async Task<Task> HoldTheSlotAsync(WatchScanGuard guard, string path, Task until,
         CancellationToken cancellationToken)

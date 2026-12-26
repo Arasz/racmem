@@ -478,6 +478,39 @@ public sealed class WatchCatchUpTests
     }
 
     [RetryFact]
+    public async Task AFullScan_AskedWhileAChangedOnlyScanWaits_StillReadsEveryFile()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var dir = TempDir.New("catchup-full-joins");
+        await WriteAllTextAsync(dir.File("a.md"), "zephyrone", ct);
+        // An mtime in the past: a changed-only scan leaves this file out.
+        File.SetLastWriteTimeUtc(dir.File("a.md"), WatchTestStack.FixedNow.UtcDateTime.AddDays(-1));
+        var stack = new WatchTestStack();
+        stack.Enable();
+        stack.AllowScope(dir.Path);
+        await stack.Service.AddAsync(Project, dir.Path, ct);
+        var catchUp = NewCatchUp(stack);
+        catchUp.EnqueueInitialScan(Project, dir.Path, ct);
+        await catchUp.LastScan!;
+        await stack.Pipeline.DrainAsync(ct);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = stack.ScanGuard.Run("other", "/holder", async _ =>
+        {
+            entered.SetResult();
+            await release.Task;
+        }, ct);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        catchUp.EnqueueChangedFiles(Project, dir.Path, ct);
+        catchUp.EnqueueInitialScan(Project, dir.Path, ct);
+        release.SetResult();
+        await Task.WhenAll(holder, catchUp.LastScan!).WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        stack.Pipeline.HasPendingDigests.ShouldBeTrue("the full scan queues the unchanged file too");
+    }
+
+    [RetryFact]
     public async Task EnqueueInitialScan_WithACancelledToken_EnqueuesNothing()
     {
         using var dir = TempDir.New("catchup-precancelled");

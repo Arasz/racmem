@@ -138,7 +138,8 @@ public sealed class WatchPipelineDigestLimitTests : IDisposable
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var run = pipeline.RunAsync(cts.Token);
-        await AdvanceUntilAsync(() => !_executor.Calls.IsEmpty, ct);
+        // Exactly one interval: a second one would end the wait of the lost claims.
+        _stack.Time.Advance(WatchPipeline.TickInterval);
         await WaitUntilAsync(() => _executor.Calls.Count >= 70, ct);
         await Task.Delay(TimeSpan.FromMilliseconds(300), ct);
         await cts.CancelAsync();
@@ -187,6 +188,22 @@ public sealed class WatchPipelineDigestLimitTests : IDisposable
         await pipeline.TickOnceAsync(ct);
 
         _executor.Calls.Count.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task AnEditedWaitingPath_KeepsItsPlace()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pipeline = Pipeline();
+        var watch = Watch(pipeline, "a");
+        Enqueue(pipeline, watch, 200);
+        await pipeline.TickOnceAsync(ct);
+        var oldest = Path.Combine(watch, "f0064.md");
+        pipeline.Enqueue(new WatchEvent(Project, oldest, WatchEventKind.Changed));
+
+        await pipeline.TickOnceAsync(ct);
+
+        _executor.Calls.ShouldContain(oldest);
     }
 
     private WatchPipeline Pipeline(IWatchRetryPolicy? retryPolicy = null) => new(new WatchScheduler(), _executor,

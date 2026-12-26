@@ -81,7 +81,7 @@ public sealed partial class WatchPipeline(
     private readonly Dictionary<WatchKey, SortedDictionary<string, SkipReason>> _skipped = [];
     private readonly Dictionary<string, List<string>> _watchPathsByProject = [with(StringComparer.Ordinal)];
 
-    /// <summary>Three attempts per busy digest; the cost is the bank's own busy timeout, spent twice more.</summary>
+    /// <summary>A path that waits for its digest.</summary>
     private sealed record Pending(WatchEvent Event, long Order, DateTimeOffset NotBefore)
     {
         /// <summary>The watch that holds the path, looked up once: the lookup resolves links on disk.</summary>
@@ -476,7 +476,7 @@ public sealed partial class WatchPipeline(
     {
         if (evt is { Kind: WatchEventKind.Renamed, OldPath: { } oldPath } && !IsCaseRename(evt))
         {
-            Put(new WatchEvent(evt.ProjectId, oldPath, WatchEventKind.Changed), requeuedUntil: null);
+            Put(MovedAway(evt.ProjectId, oldPath), requeuedUntil: null);
             Put(new WatchEvent(evt.ProjectId, evt.Path, WatchEventKind.Changed), requeuedUntil: null);
             return;
         }
@@ -511,11 +511,22 @@ public sealed partial class WatchPipeline(
         }
     }
 
-    /// <summary>A case-only rename keeps its event and its first old spelling; otherwise the later event wins.</summary>
+    /// <summary>A moved-away mark and a case-only rename outlast a later change; otherwise the later event wins.</summary>
     private static WatchEvent Merge(WatchEvent earlier, WatchEvent later) =>
-        !IsCaseRename(earlier) ? later
+        IsMovedAway(earlier) && later.Kind != WatchEventKind.Renamed ? earlier
+        : !IsCaseRename(earlier) ? later
         : IsCaseRename(later) ? later with { OldPath = earlier.OldPath }
         : earlier;
+
+    /// <summary>
+    ///     The old side of a rename: a rename of the path onto itself, so the digest still drops what moved
+    ///     when something else stands at the path now.
+    /// </summary>
+    private static WatchEvent MovedAway(string projectId, string oldPath) =>
+        new(projectId, oldPath, WatchEventKind.Renamed, oldPath);
+
+    private static bool IsMovedAway(WatchEvent evt) =>
+        evt.Kind == WatchEventKind.Renamed && string.Equals(evt.OldPath, evt.Path, StringComparison.Ordinal);
 
     /// <summary>
     ///     A rename that changes only letter case. Where the file system ignores case, the old spelling still
