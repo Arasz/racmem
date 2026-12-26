@@ -328,6 +328,7 @@ public sealed class VacuumJobTests : IDisposable
 
         var analyzed = (await connection.QueryAsync<string>("SELECT DISTINCT tbl FROM sqlite_stat1")).ToList();
         analyzed.ShouldContain("entries");
+        analyzed.ShouldContain("plain");
     }
 
     [Fact]
