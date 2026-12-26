@@ -13,3 +13,11 @@
 - Benchmark: campaign not run. Background load reached 37-46%, target 60%. Ramp, full run and 600 MB bank not verified.
 - Ruled 2026-12-25 (owner): generator slip limit 25 ms. Run the campaign with --slip-ms 25.
 - The task-graph step statuses were not updated; use this file.
+
+## Update 2026-12-26, 03:40 CET
+
+- Phase B is built and reviewed: #1060 (b1, b2), #1061 (b3, b5, bank-open and stamp fixes), #1062 (b4), #1063 (b6, 1 h vacuum check). CI green on all, and on #1059.
+- Merge order: #1059 (merge commit), #1060, #1061 and #1062, then #1063. Retarget #1061, #1062, #1063 to feature/execution-scheduler before merging.
+- The lines above about b3, b4, b5, b6 and the bank-open fault are out of date.
+- Still open: a-close-docs ac2; phase C, d1-d4, join, benchmark campaign (--slip-ms 25).
+- Known limits: case-only rename on a case-sensitive macOS volume; rows without a watch fingerprint under a re-made directory may stay (read, not tested); one unexplained LaneTests failure.
