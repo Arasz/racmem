@@ -9,12 +9,12 @@ or `3` exists anywhere in the solution today.
 
 ## Status: measured, zero duplicates
 
-Measured directly against `src/` on this branch: **245** `[LoggerMessage]`-attributed
+Measured directly against `src/` on this branch: **246** `[LoggerMessage]`-attributed
 methods, every one carrying an explicit `EventId`, **zero duplicates**. The table below
 is that measurement, not a hand-maintained list — see "How this table is produced"
 below to reproduce it.
 
-(Remeasured 2026-12-26, slices S4 and S5: **245**. `WatchPipeline` grows from 302-306 to 302-307 and
+(Remeasured 2026-12-26, slices S4 and S5: **246**. `WatchPipeline` grows from 302-306 to 302-307 and
 `MaintenanceCheckTurn` takes 548.)
 
 (Remeasured 2026-12-25, phase A: **244**. `JobRetryDelays` takes 547.)
