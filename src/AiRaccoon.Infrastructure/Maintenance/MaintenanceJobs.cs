@@ -24,16 +24,31 @@ public static class MaintenanceJobDefaults
     public static readonly TimeSpan LogRetentionInterval = TimeSpan.FromHours(2);
 }
 
+/// <summary>How many of the bank's pages are free.</summary>
+public sealed record PageCounts(long Free, long Total, long PageSize);
+
 /// <summary>
 ///     VACUUM + ANALYZE. Converted from the hosted service's own timer (ADR-0070). An explicitly
 ///     configured <c>maintenance.vacuum-interval-days</c> still wins over the default
 ///     <see cref="BankMaintenanceConfigKeys.DefaultVacuumInterval" />.
 /// </summary>
 public sealed class VacuumJob(
+    TimeProvider timeProvider,
+    IBankBacklog backlog,
+    Func<SqliteConnection, CancellationToken, ValueTask<PageCounts>>? pageCounts = null,
     Func<SqliteConnection, CancellationToken, Task<TimeSpan?>>? configuredInterval = null)
     : IMaintenanceJob
 {
     public const string JobName = "vacuum";
+
+    private const long MinFreeBytes = 64L * 1024 * 1024;
+    private const int MinFreeOneInPages = 10;
+    private static readonly TimeSpan CheckSpacing = TimeSpan.FromHours(1);
+    private static readonly TimeSpan MaxDeferral = TimeSpan.FromHours(24);
+
+    // In memory: a restart checks at once and starts the deferral again.
+    private DateTimeOffset? _declinedAt;
+    private DateTimeOffset? _deferredSince;
 
     private TimeSpan? _resolved;
 
@@ -44,6 +59,50 @@ public sealed class VacuumJob(
     public string DisplayName => "compact the bank";
 
     public TimeSpan? Interval => _resolved ?? BankMaintenanceConfigKeys.DefaultVacuumInterval;
+
+    /// <summary>
+    ///     True when at least a tenth of the pages and 64 MB are free and no backlog waits, or one has waited a day.
+    ///     A check that declines is not repeated for an hour.
+    /// </summary>
+    public async ValueTask<bool> MayRunAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow();
+        if (now - _declinedAt < CheckSpacing)
+        {
+            return false;
+        }
+
+        var pages = await (pageCounts ?? ReadPageCountsAsync)(connection, cancellationToken);
+        if (pages.Free * MinFreeOneInPages < pages.Total || pages.Free * pages.PageSize < MinFreeBytes)
+        {
+            _deferredSince = null;
+            _declinedAt = now;
+            return false;
+        }
+
+        if (!await backlog.ExistsAsync(connection, cancellationToken))
+        {
+            _deferredSince = null;
+            return true;
+        }
+
+        _deferredSince ??= now;
+        if (now - _deferredSince >= MaxDeferral)
+        {
+            return true;
+        }
+
+        _declinedAt = now;
+        return false;
+    }
+
+    private static async ValueTask<PageCounts> ReadPageCountsAsync(SqliteConnection connection,
+        CancellationToken cancellationToken) =>
+        await connection.QuerySingleAsync<PageCounts>(new CommandDefinition(
+            """
+            SELECT freelist_count AS Free, page_count AS Total, page_size AS PageSize
+            FROM pragma_freelist_count(), pragma_page_count(), pragma_page_size()
+            """, cancellationToken: cancellationToken));
 
     public async ValueTask<bool> RunAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
@@ -57,6 +116,7 @@ public sealed class VacuumJob(
         // A busy checkpoint returns a row, not an error; the periodic checkpoint picks it up.
         await connection.ExecuteAsync(new CommandDefinition("PRAGMA wal_checkpoint(TRUNCATE);",
             cancellationToken: cancellationToken));
+        _deferredSince = null;
         return false;
     }
 

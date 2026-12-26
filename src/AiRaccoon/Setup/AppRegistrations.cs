@@ -189,6 +189,10 @@ internal static partial class AppRegistrations
             // One retention pass for both callers: the reaper below and `logs prune`.
             services.AddSingleton<ILogRetentionService, LogRetentionService>();
 
+            services.AddSingleton<IBankBacklog>(static sp => new BankBacklog(
+                sp.GetRequiredService<IEntryEmbedder>(), sp.GetRequiredService<ICodeEmbedder>(),
+                () => sp.GetService<IWatchPipeline>()?.HasPendingDigests ?? false));
+
             services.AddSingleton<IReadOnlyList<IMaintenanceJob>>(static sp =>
             [
                 new ChunkBackfillJob(sp.GetRequiredService<IEntryKindClassifier>(), sp.GetRequiredService<IFileTypeMatcher>(), sp.GetRequiredService<IMarkdownChunker>(),
@@ -202,7 +206,8 @@ internal static partial class AppRegistrations
                     sp.GetRequiredService<IMemoryStore>(), sp.GetRequiredService<TimeProvider>(),
                     sp.GetRequiredService<ILogger<ChunkBoundaryRepairJob>>()),
                 new Vec0ReclaimJob(),
-                new VacuumJob(),
+                new VacuumJob(sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IBankBacklog>()),
+                new StatisticsJob(),
                 new MetricsRetentionJob(sp.GetRequiredService<TimeProvider>()),
                 new LogRetentionJob(sp.GetRequiredService<ILogRetentionService>(),
                     sp.GetRequiredService<ILogger<LogRetentionJob>>()),

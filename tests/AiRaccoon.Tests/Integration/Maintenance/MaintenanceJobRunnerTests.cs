@@ -274,7 +274,7 @@ public sealed class MaintenanceJobRunnerTests : IDisposable
     public async Task AVacuumJobWhoseIntervalReadThrows_DoesNotStopLaterJobs()
     {
         await using var connection = await OpenAsync();
-        var brokenVacuum = new VacuumJob((_, _) => throw new InvalidOperationException("settings read failed"));
+        var brokenVacuum = new VacuumJob(TimeProvider.System, new VacuumJobs.NoBacklog(), configuredInterval: (_, _) => throw new InvalidOperationException("settings read failed"));
         var healthy = new CountingJob("good-after-vacuum", interval: null);
 
         var outcomes = await Runner().RunDueAsync(connection, [brokenVacuum, healthy], TestContext.Current.CancellationToken);

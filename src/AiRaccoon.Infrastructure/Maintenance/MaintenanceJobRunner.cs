@@ -144,7 +144,7 @@ public sealed partial class MaintenanceJobRunner(
             // it exists precisely so a job like ModelMigrationJob isn't run-once by the ledger stamp
             // every success writes. Checked first since it is the cheaper of the two most passes.
             var due = await job.HasWorkAsync(connection, cancellationToken)
-                  || IsDue(job, lastRun, now);
+                  || (IsDue(job, lastRun, now) && await job.MayRunAsync(connection, cancellationToken));
             return (due, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

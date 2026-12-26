@@ -1,3 +1,4 @@
+using AiRaccoon.Tests.TestHelpers;
 using AiRaccoon.Core.Setup;
 using AiRaccoon.Infrastructure.Maintenance;
 using AiRaccoon.Infrastructure.Options;
@@ -48,7 +49,7 @@ public sealed class PendingPollPlanTests : IDisposable
         await using (var seed = await _factory.OpenBankAsync(ct))
         {
             await seed.ExecuteAsync(new CommandDefinition(SeedEmbeddedRows, cancellationToken: ct));
-            await new VacuumJob().RunAsync(seed, ct);
+            await VacuumJobs.Ungated().RunAsync(seed, ct);
         }
 
         await using var connection = await _factory.OpenBankAsync(ct);
@@ -71,7 +72,7 @@ public sealed class PendingPollPlanTests : IDisposable
         await using (var seed = await _factory.OpenBankAsync(ct))
         {
             await seed.ExecuteAsync(new CommandDefinition(SeedEmbeddedRows, cancellationToken: ct));
-            await new VacuumJob().RunAsync(seed, ct);
+            await VacuumJobs.Ungated().RunAsync(seed, ct);
         }
 
         await using var connection = await _factory.OpenBankAsync(ct);

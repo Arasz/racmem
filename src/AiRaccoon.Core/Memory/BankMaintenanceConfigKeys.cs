@@ -10,7 +10,7 @@ public static class BankMaintenanceConfigKeys
     public const int DefaultCheckpointIntervalMinutes = 60;
 
     /// <summary>Time between vacuums when no interval is configured.</summary>
-    public static readonly TimeSpan DefaultVacuumInterval = TimeSpan.FromHours(4);
+    public static readonly TimeSpan DefaultVacuumInterval = TimeSpan.FromHours(1);
 
     /// <summary>Ceiling for the vacuum interval: TimeSpan.FromDays overflows beyond this.</summary>
     public const int MaxVacuumIntervalDays = 36500;

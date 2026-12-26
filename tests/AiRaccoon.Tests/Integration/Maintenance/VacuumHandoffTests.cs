@@ -52,7 +52,7 @@ public sealed class VacuumHandoffTests : IDisposable
         var lane = new Lane([topic], _admission).RunAsync(stop.Token);
         await topic.Started(1).WaitAsync(Bound, Ct);
 
-        var vacuum = RunThroughTurnAsync(Traced(new VacuumJob(), trace), Ct);
+        var vacuum = RunThroughTurnAsync(Traced(VacuumJobs.Ungated(), trace), Ct);
         topic.Publish();
         vacuum.IsCompleted.ShouldBeFalse("the vacuum waits for the running turn");
 
@@ -82,7 +82,7 @@ public sealed class VacuumHandoffTests : IDisposable
             }
         };
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        var vacuum = Task.Run(() => RunThroughTurnAsync(Traced(new VacuumJob(), trace), Ct), Ct);
+        var vacuum = Task.Run(() => RunThroughTurnAsync(Traced(VacuumJobs.Ungated(), trace), Ct), Ct);
         try
         {
             await inVacuum.Task.WaitAsync(Bound, Ct);
@@ -117,11 +117,11 @@ public sealed class VacuumHandoffTests : IDisposable
         switch (outcome)
         {
             case "success":
-                await RunThroughTurnAsync(new VacuumJob(), Ct).WaitAsync(Bound, Ct);
+                await RunThroughTurnAsync(VacuumJobs.Ungated(), Ct).WaitAsync(Bound, Ct);
                 break;
             case "failure":
                 // SQLite refuses VACUUM inside a transaction.
-                var failing = Traced(new VacuumJob(), before: connection => connection.ExecuteAsync("BEGIN IMMEDIATE;"));
+                var failing = Traced(VacuumJobs.Ungated(), before: connection => connection.ExecuteAsync("BEGIN IMMEDIATE;"));
                 await RunThroughTurnAsync(failing, Ct).WaitAsync(Bound, Ct);
                 failing.Error.ShouldBeOfType<SqliteException>();
                 break;
@@ -129,7 +129,7 @@ public sealed class VacuumHandoffTests : IDisposable
                 using (var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct))
                 {
                     await _admission.EnterTurnAsync(Ct).WaitAsync(Bound, Ct);
-                    var vacuum = RunThroughTurnAsync(new VacuumJob(), cancel.Token);
+                    var vacuum = RunThroughTurnAsync(VacuumJobs.Ungated(), cancel.Token);
                     vacuum.IsCompleted.ShouldBeFalse();
                     await cancel.CancelAsync();
                     await Should.ThrowAsync<OperationCanceledException>(() => vacuum.WaitAsync(Bound, Ct));
@@ -164,7 +164,7 @@ public sealed class VacuumHandoffTests : IDisposable
     {
         var closedAt = new List<(string Sql, bool Closed)>();
 
-        await RunThroughTurnAsync(Traced(new VacuumJob(), sql => closedAt.Add((sql, IsClosed()))), Ct)
+        await RunThroughTurnAsync(Traced(VacuumJobs.Ungated(), sql => closedAt.Add((sql, IsClosed()))), Ct)
             .WaitAsync(Bound, Ct);
 
         closedAt.ShouldContain(s => s.Sql.StartsWith("VACUUM", StringComparison.Ordinal) && s.Closed);

@@ -418,7 +418,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
         var migrated = _recorder.Recorded($"job.{ModelMigrationJob.JobName}.duration_ms");
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var lane1 = new Lane([MigrationTopic(migration)], _admission).RunAsync(stop.Token);
-        var lane2 = new Lane([JobTopic(new VacuumJob())]).RunAsync(stop.Token);
+        var lane2 = new Lane([JobTopic(VacuumJobs.Ungated())]).RunAsync(stop.Token);
 
         await _admission.EnterTurnAsync(ct);
         _jobRequests.TryEnqueue(new MaintenanceJobRequest(VacuumJob.JobName));
@@ -453,7 +453,7 @@ public sealed class MaintenanceTurnsTests : IDisposable
         _jobRequests.TryEnqueue(new MaintenanceJobRequest(VacuumJob.JobName));
         flushes.TryEnqueue("flush");
         _checks.TryEnqueue(new MaintenanceCheckRequest());
-        var lane2 = new Lane([JobTopic(new VacuumJob()), flush, CheckTurn(probe).CreateTopic()])
+        var lane2 = new Lane([JobTopic(VacuumJobs.Ungated()), flush, CheckTurn(probe).CreateTopic()])
             .RunAsync(stop.Token);
 
         await Task.WhenAll(flushed.Task, probe.CheckEntered.Task).WaitAsync(Deadline, ct);
