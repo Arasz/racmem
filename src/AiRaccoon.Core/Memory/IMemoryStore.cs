@@ -88,10 +88,8 @@ public interface IMemoryStore : IModelMigrationStore
     Task SetSettingAsync(string key, string value, CancellationToken cancellationToken = default);
 
     /// <summary>Deletes every committed chunk whose source path is the given path or lies under it (mirror delete/rename/directory cascade).</summary>
-    Task<int> DeleteSourcePathAsync(string projectId, string path, CancellationToken cancellationToken = default);
-
-    /// <summary><see cref="DeleteSourcePathAsync" /> for this exact path only: what is under it stays.</summary>
-    Task<int> DeleteSourceFileAsync(string projectId, string path, CancellationToken cancellationToken = default);
+    Task<int> DeleteSourcePathAsync(string projectId, string path, CancellationToken cancellationToken = default,
+        bool includeSubtree = true);
 
     /// <summary>
     ///     Watch-digest replace-by-path: skips when the stored fingerprint already equals

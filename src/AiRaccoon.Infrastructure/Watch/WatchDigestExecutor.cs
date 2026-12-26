@@ -362,7 +362,7 @@ public sealed class WatchDigestExecutor(
             if (Directory.Exists(file))
             {
                 // A file that is a directory now: a delete by path would take the files inside it too.
-                await store.DeleteSourceFileAsync(projectId, file, cancellationToken);
+                await store.DeleteSourcePathAsync(projectId, file, cancellationToken, includeSubtree: false);
                 await watchStore.UpdateLastChangeAsync(projectId, watchPath, Now(), cancellationToken);
             }
             else

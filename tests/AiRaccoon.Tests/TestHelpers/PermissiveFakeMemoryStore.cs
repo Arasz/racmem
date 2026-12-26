@@ -91,7 +91,7 @@ public class PermissiveFakeMemoryStore : FakeMemoryStore
         Task.CompletedTask;
 
     public override Task<int> DeleteSourcePathAsync(string projectId, string path,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default, bool includeSubtree = true) =>
         Task.FromResult(0);
 
     public override Task ReplaceAsync(string projectId, string path, string fileHash,

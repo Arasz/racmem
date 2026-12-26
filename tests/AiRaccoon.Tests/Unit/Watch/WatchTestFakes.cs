@@ -652,7 +652,7 @@ internal sealed class FakeWatchMemoryStore : FakeMemoryStore
     }
 
     public override Task<int> DeleteSourcePathAsync(string projectId, string path,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool includeSubtree = true)
     {
         lock (_sync)
         {
